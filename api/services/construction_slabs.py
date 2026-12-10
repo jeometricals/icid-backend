@@ -66,12 +66,13 @@ def abut(a: list[Point], b: list[Point]) -> bool:
 
 def slab_groups(items: list[SketchItem]) -> list[list[SketchItem]]:
     """
-    Group a sketch's flags into slabs: flags that abut (directly or through others) and share their surveyed thickness and assessment. A group whose flags overlap one another by more than OVERLAP_FALLBACK_SF is split back into single flags.
+    Group a sketch's flags into slabs: flags that abut (directly or through others) and share their surveyed thickness and assessment, a corner quadrant always on its own (pilot sweep #3). A group whose flags overlap one another by more than OVERLAP_FALLBACK_SF is split back into single flags.
     Takes the sketch's items (only flags are grouped).
     Returns the groups, each one or more flag items, in the order the flags were given.
     """
     flags = [item for item in items if item.kind == "flag"]
-    key = lambda item: (item.source["surveyed_thickness"], item.source["surveyed_is_assessable"])  # noqa: E731
+    key = lambda item: (item.source["surveyed_thickness"], item.source["surveyed_is_assessable"],  # noqa: E731
+                        item.source.get("shape") == "corner_quadrant" and item.source.get("id"))
     parent = list(range(len(flags)))
 
     def root(index: int) -> int:

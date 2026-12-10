@@ -22,6 +22,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Callable, Optional
 from uuid import UUID
 
+from api.queries.idr_features import list_idr_features
 from api.queries.idr_flags import list_idr_flags
 from api.queries.idr_report_site_pay_items import idr_site_pay_items
 from api.queries.idr_segments import list_idr_segments
@@ -162,6 +163,30 @@ SEGMENT_COLUMNS = (
     Column("Reported", "F", "F",
            lambda s: DASH if s.get("reported_length_ft") is None else _amount(s["reported_length_ft"], "LF")),
     Column("Derived quantity", "G", "H", _derived),
+)
+
+
+def _dwu_size(feature: dict[str, Any]) -> str:
+    """
+    Write a DWU's size as width x depth in feet when it is a template's rectangle: "2.00 × 4.00 ft"; its shape otherwise.
+    Takes the DWU row (shape, dimensions).
+    Returns the words.
+    """
+    dims = feature.get("dimensions") or {}
+    if feature.get("shape") == "rectangle" and "L" in dims and "W" in dims:
+        return f"{Decimal(str(dims['L'])):.2f} × {Decimal(str(dims['W'])):.2f} ft"
+    return SHAPE_LABELS.get(feature.get("shape"), feature.get("shape") or DASH)
+
+
+# The site's detectable warning units (pilot sweep #3 D'); the DWU's number is added as the rows are laid out
+DWU_COLUMNS = (
+    Column("Page", "A", "A", lambda d: d.get("page_number") or DASH),
+    Column("DWU #", "B", "B", lambda d: d.get("number")),
+    Column("Size (W × D)", "C", "D", _dwu_size),
+    Column("Pay item", "E", "E", _pay_item),
+    Column("Area (computed)", "F", "F", lambda d: DASH if d.get("computed_quantity") is None else _sf(d["computed_quantity"])),
+    Column("Reported", "G", "G", lambda d: DASH if d.get("reported_quantity") is None else _sf(d["reported_quantity"])),
+    Column("Derived quantity", "H", "H", _derived),
 )
 # The site's pay items (the site page's "Pay items for this site")
 PAY_ITEM_COLUMNS = (
@@ -390,44 +415,47 @@ class _SheetWriter:
 
 def _counted(row: dict[str, Any]) -> bool:
     """
-    Whether a flag or segment counts for the IDR: attributed to it before approval, claimed by it after.
+    Whether a flag, segment or DWU counts for the IDR: attributed to it before approval, claimed by it after.
     Takes the row.
     Returns True when it counts.
     """
     return row["state"] in ("attributed", "claimed")
 
 
-def _sources(flags: int, segments: int) -> str:
+def _sources(flags: int, segments: int, dwus: int = 0) -> str:
     """
-    Word what an automatic quantity comes from: "auto (8 flags)", "auto (1 flag, 2 curb segments)".
-    Takes how many flags and segments.
+    Word what an automatic quantity comes from: "auto (8 flags)", "auto (1 flag, 2 curb segments)", "auto (1 DWU)".
+    Takes how many flags, segments and DWUs.
     Returns the words.
     """
     parts = [f"{flags} flag{'' if flags == 1 else 's'}"] if flags else []
     parts += [f"{segments} curb segment{'' if segments == 1 else 's'}"] if segments else []
+    parts += [f"{dwus} DWU{'' if dwus == 1 else 's'}"] if dwus else []
     return f"auto ({', '.join(parts)})"
 
 
 def site_pay_item_rows(flags: list[dict[str, Any]], segments: list[dict[str, Any]],
-                       entered: list[dict[str, Any]]) -> list[dict[str, Any]]:
+                       entered: list[dict[str, Any]], dwus: Optional[list[dict[str, Any]]] = None) -> list[dict[str, Any]]:
     """
-    Lay out a site's pay items for the IDR as its page's table does: a row per pay item its counting flags and segments
-    fill (their amount, or the site's override in its place, marked edited with the amount it replaced), then each pay
+    Lay out a site's pay items for the IDR as its page's table does: a row per pay item its counting flags, segments and
+    DWUs fill (their amount, or the site's override in its place, marked edited with the amount it replaced), then each pay
     item entered by hand, then any override whose flags and segments are gone; an override an approval dropped is
     listed as billing nothing.
-    Takes the site's flag and segment rows and its site pay items (idr_site_pay_items).
+    Takes the site's flag and segment rows, its site pay items (idr_site_pay_items) and its DWU rows (none when None).
     Returns rows of {item_no, budget_code, description, quantity (text), source}.
     """
     autos: dict[UUID, dict[str, Any]] = {}
-    for drawing, is_flag in [(f, True) for f in flags] + [(s, False) for s in segments]:
+    drawings = ([(f, "flags") for f in flags] + [(s, "segments") for s in segments]
+                + [(d, "dwus") for d in dwus or []])
+    for drawing, kind in drawings:
         if not _counted(drawing) or drawing.get("amount") is None:
             continue
         auto = autos.setdefault(drawing["pay_item_id"], {
             "item_no": drawing.get("pay_item_ref"), "budget_code": drawing.get("budget_code"),
             "description": drawing.get("pay_item_description"), "unit": canonical_unit(drawing.get("unit")) or "",
-            "amount": Decimal(0), "flags": 0, "segments": 0})
+            "amount": Decimal(0), "flags": 0, "segments": 0, "dwus": 0})
         auto["amount"] += Decimal(str(drawing["amount"]))
-        auto["flags" if is_flag else "segments"] += 1
+        auto[kind] += 1
     overrides = {item["contract_item_id"]: item for item in entered if item.get("overrides_auto")}
 
     rows: list[dict[str, Any]] = []
@@ -438,7 +466,7 @@ def site_pay_item_rows(flags: list[dict[str, Any]], segments: list[dict[str, Any
 
     for contract_item_id, auto in autos.items():
         amount = auto["amount"].quantize(CENT, rounding=ROUND_HALF_UP)
-        source = _sources(auto["flags"], auto["segments"])
+        source = _sources(auto["flags"], auto["segments"], auto["dwus"])
         override = overrides.pop(contract_item_id, None)
         if override is None:
             add(auto["item_no"], auto["budget_code"], auto["description"], amount, auto["unit"], source)
@@ -478,6 +506,7 @@ class SmartSheets:
         self.workbook, self.idr, self.inspector = workbook, idr, inspector
         self.taken: set[str] = set(workbook.sheet_names())
         self._data: Optional[tuple[list, list, list]] = None
+        self._dwus: Optional[list[dict[str, Any]]] = None
 
     def _load(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
         """
@@ -494,6 +523,19 @@ class SmartSheets:
                 raise RuntimeError("the IDR's flags, curb segments or site pay items couldn't be read")
             self._data = (flags, segments, entered)
         return self._data
+
+    def _load_dwus(self) -> list[dict[str, Any]]:
+        """
+        Read the IDR's detectable warning units (live, or those it claimed once approved), once, for its sidewalks.
+        Takes nothing.
+        Returns the DWU rows; raises RuntimeError when they can't be read.
+        """
+        if self._dwus is None:
+            dwus = list_idr_features(self.idr["idr_id"], is_frozen(self.idr))
+            if dwus is None:
+                raise RuntimeError("the IDR's detectable warning units couldn't be read")
+            self._dwus = dwus
+        return self._dwus
 
     def __call__(self, site: dict[str, Any]) -> list[str]:
         """
@@ -547,11 +589,12 @@ class SmartSheets:
 
     def _sidewalk(self, site: dict[str, Any]) -> str:
         """
-        Add a sidewalk's sheet: header, flags, curb segments and pay items.
+        Add a sidewalk's sheet: header, flags, curb segments, its DWUs (only when some count) and pay items.
         Takes the site row.
         Returns the sheet's name.
         """
         flags, segments, entered = self._load()
+        site_dwus = [d for d in self._load_dwus() if d["property_id"] == site["property_id"]]
         address = display_address_of(site["kind"], site.get("address"), site.get("intersection_street_1"),
                                      site.get("intersection_street_2"), site.get("quadrant"), site.get("facing_street"))
         site_flags = [f for f in flags if f["property_id"] == site["property_id"]]
@@ -584,7 +627,15 @@ class SmartSheets:
         if any(s.get("overridden") for s in counted_segments):
             sheet.note(OVERRIDDEN_NOTE)
 
-        self._pay_items(sheet, site_pay_item_rows(site_flags, site_segments, site_entered), PAY_ITEM_COLUMNS)
+        counted_dwus = [{**d, "number": n} for n, d in enumerate((d for d in site_dwus if _counted(d)), 1)]
+        if counted_dwus:
+            sheet.section("Detectable warning units")
+            sheet.table(DWU_COLUMNS, counted_dwus)
+            if any(d.get("overridden") for d in counted_dwus):
+                sheet.note(OVERRIDDEN_NOTE)
+
+        self._pay_items(sheet, site_pay_item_rows(site_flags, site_segments, site_entered, site_dwus),
+                        PAY_ITEM_COLUMNS)
         sheet.finish()
         return sheet.name
 

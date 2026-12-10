@@ -9,6 +9,7 @@ import pypdfium2 as pdfium
 import pytest
 from PIL import Image
 
+from api.queries.construction_report import list_page_drawings
 from api.services import construction_report, signatures
 from tests.conftest import ADMIN_USER_ROW, DEMO_USER_ROW, signed_in
 
@@ -596,6 +597,39 @@ def test_a_pages_sidewalk_strip_prints_with_its_frontage_beside_the_tax_map(admi
     with patch(PROPS, return_value=[PROPERTY_ROW]), patch(REPORT, side_effect=report_query(drawings=drawings)):
         text = pdf_text(admin_client.get(URL).content)
     assert "Sidewalk strip" in text and "FRONTAGE 30.00' (Sidewalk strip)" in text and "Tax Map: 40.00'" in text
+
+
+def test_existing_flags_and_a_corner_quadrant_draw_with_their_labels_and_key(admin_client, storage):
+    """Pilot sweep #3: an existing flag is drawn grey and labelled, kept out of the calculations; a corner quadrant is
+    labelled Corner Qd; the KEY adds both."""
+    existing = {"shape": "rectangle", "dimensions": {"L": 10, "W": 5}, "sketch_x": 200 + 40 * 24, "sketch_y": 200.0,
+                "rotation": 0.0}
+    quadrant = {**flag_row(6, "4in", "129.87", "129.87", assessable=False, x=30), "shape": "corner_quadrant",
+                "dimensions": {"H": 5.66, "C": 18, "R1": 12.58, "R2": 12, "A": 4.83, "B": 3.83},
+                "surveyed_non_assessable_reason": "corner_quadrant"}
+    drawings = {**DRAWINGS, "existing_flags": [existing]}
+    with patch(PROPS, return_value=[PROPERTY_ROW]), \
+            patch(REPORT, side_effect=report_query(flags=[*FLAGS, quadrant], drawings=drawings)):
+        response = admin_client.get(URL)
+    assert response.status_code == 200
+    text = pdf_text(response.content)
+    assert "Corner Quadrant (Non-Assessable)" in text and "Corner Qd" in text
+    assert text.count("Existing") > text.count("Existing Ped Ramp")  # its label and its KEY entry
+
+
+def test_a_sheet_without_them_keeps_its_key(admin_client, storage):
+    """Pilot sweep #3: the KEY grows only on a sheet that has one, so other sheets print as before."""
+    with patch(PROPS, return_value=[PROPERTY_ROW]), patch(REPORT, side_effect=report_query()):
+        text = pdf_text(admin_client.get(URL).content)
+    assert "Corner Quadrant (Non-Assessable)" not in text
+    assert text.count("Existing") == text.count("Existing Ped Ramp")  # the form's own box
+
+
+def test_the_drawings_read_takes_the_pages_existing_flags():
+    with patch(REPORT, return_value=[{"features": [], "segments": [], "strips": [], "existing_flags": []}]) as run:
+        list_page_drawings([PAGE_ID])
+    sql, params = run.call_args.args
+    assert "AND f.is_existing" in sql and "AS existing_flags" in sql and len(params) == 4
 
 
 def test_without_a_strip_no_frontage_prints(admin_client, storage):

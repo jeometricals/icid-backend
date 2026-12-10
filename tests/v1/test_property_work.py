@@ -101,11 +101,11 @@ class TestPayItemSummary:
         assert (mtp["pay_item_ref"], mtp["total"], len(mtp["idrs"])) == ("6.70 AB", 1.0, 1)
         sql, params = run.call_args.args
         one_line = " ".join(sql.split())
-        assert one_line.count("UNION ALL") == 2 and "WHERE l.amount IS NOT NULL" in one_line
+        assert one_line.count("UNION ALL") == 3 and "WHERE l.amount IS NOT NULL" in one_line
         assert "(i.status = 'approved' AND f.claimed_by_idr_id = i.idr_id)" in one_line
         assert "a.action IS DISTINCT FROM 'exclude' AND s.claimed_by_idr_id IS NULL" in one_line
         assert "WHERE rs.property_id = %s AND i.deleted_at IS NULL" in one_line
-        assert params == (PROPERTY_ID,) * 3
+        assert params == (PROPERTY_ID,) * 4
 
     def test_nothing_reported_is_an_empty_list(self, admin_client):
         with patch(PROPS, return_value=[PROPERTY_ROW]), patch(PAY, return_value=[]):

@@ -269,6 +269,10 @@ TYPE_FIELDS: dict[str, tuple[str, ...]] = {
         "gutter_flow_slope_pct", "cut_through_length_in", "min_clearance_between_dws_in",
     ),
 }
+# The detectable warning (pilot sweep #3): ICID's own, not on DOT's form, so in neither list above. Its width in feet as
+# the inspector entered it; its depth is always DW_DEPTH_FT, so its area is width x 2
+DW_DEPTH_FT = Decimal(2)
+DW_WIDER_THAN_RAMP = "dw_width_ft can't be wider than the ramp"
 ALL_FIELDS = COMMON_FIELDS + tuple(dict.fromkeys(field for fields in TYPE_FIELDS.values() for field in fields))
 ATTRIBUTE_TEXT = {"ramp_id_label": 50, "comments": 2000}
 
@@ -333,6 +337,20 @@ class RampAttributesIn(BaseModel):
     right_ramp_width_in: Inches = Field(default=None, ge=0, allow_inf_nan=False)
     cut_through_length_in: Inches = Field(default=None, ge=0, allow_inf_nan=False)
     min_clearance_between_dws_in: Inches = Field(default=None, ge=0, allow_inf_nan=False)
+    dw_width_ft: Optional[Decimal] = Field(default=None, ge=0, max_digits=10, decimal_places=2, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _dw_within_ramp(self) -> "RampAttributesIn":
+        """
+        Refuse a detectable warning wider than its ramp (a perpendicular or cut-through's ramp width, a parallel's bottom
+        landing width, in inches); not checked while that width is unknown.
+        Takes the parsed attributes.
+        Returns them; raises ValueError for a DW wider than the ramp.
+        """
+        ramp_width = self.ramp_width_in if self.ramp_width_in is not None else self.bottom_landing_width_in
+        if self.dw_width_ft is not None and ramp_width is not None and self.dw_width_ft * 12 > ramp_width:
+            raise ValueError(DW_WIDER_THAN_RAMP)
+        return self
 
     @field_validator(*ATTRIBUTE_TEXT, mode="before")
     @classmethod
@@ -364,6 +382,16 @@ class RampAttributesOut(RampAttributesIn):
     created_at: datetime
     updated_at: datetime
     warnings: list[AdaWarning] = []
+
+    @computed_field
+    @property
+    def dw_area_sf(self) -> Optional[Decimal]:
+        """
+        The detectable warning's area: its width x its fixed 2 ft depth (pilot sweep #3).
+        Takes nothing.
+        Returns the square feet, or None without a width.
+        """
+        return None if self.dw_width_ft is None else self.dw_width_ft * DW_DEPTH_FT
 
 
 class RampAttributesResponse(BaseModel):

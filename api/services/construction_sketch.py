@@ -142,7 +142,7 @@ def placed_outline(item: dict[str, Any], scale: float) -> list[Point]:
 class SketchItem:
     """Something to draw, its points already on the sheet's page in feet, the page turned as the workspace shows it; an area knows its flag."""
 
-    kind: str  # flag, area, feature, segment, match_line, strip
+    kind: str  # flag, area, feature, segment, match_line, strip, existing (an existing flag, pilot sweep #3)
     points: list[Point]
     source: dict[str, Any]
     parent: Optional[dict[str, Any]] = None
@@ -152,12 +152,16 @@ def material(item: SketchItem) -> Optional[str]:
     """
     What a flag or an area is made of, as the sketch fills and labels it.
     Takes the item.
-    Returns '4in' (4", stippled), '7in' (7" or 7" assessed as 4", diagonal lines), 'driveway' (an area, or a flag surveyed non-assessable, for a driveway: DW's stripes) or 'non_assessable' (any other such flag or area); None for a feature or a segment.
+    Returns '4in' (4", stippled), '7in' (7" or 7" assessed as 4", diagonal lines), 'driveway' (an area, or a flag surveyed non-assessable, for a driveway: DW's stripes), 'corner_quadrant' (pilot sweep #3: unfilled), 'existing' (an existing flag, pilot sweep #3: light grey) or 'non_assessable' (any other such flag or area); None for a feature or a segment.
     """
+    if item.kind == "existing":
+        return "existing"
     if item.kind == "area":
         return "driveway" if item.source.get("reason") == "driveway" else "non_assessable"
     if item.kind != "flag":
         return None
+    if item.source.get("shape") == "corner_quadrant":
+        return "corner_quadrant"
     if not item.source["surveyed_is_assessable"]:
         return "driveway" if item.source.get("surveyed_non_assessable_reason") == "driveway" else "non_assessable"
     return "4in" if item.source["surveyed_thickness"] == "4in" else "7in"
@@ -247,9 +251,9 @@ class Fit:
 def sketch_items(flags: list[dict[str, Any]], drawings: dict[str, Any], match_lines: Optional[list[dict[str, Any]]] = None,
                  page_number: Optional[int] = None) -> list[SketchItem]:
     """
-    Lay out one sheet's sketch: the claimed flags on one page, their non-assessable areas, the features and segments on that page, its match lines, and its sidewalk strip (Slice Y2), in feet, the page turned by its rotation. Raises SketchError when the page has no scale or no flag has a place.
-    Takes the page's flags (list_report_flags), its drawings (list_page_drawings; strips optional), its match lines (each with label, x1, y1, x2, y2 and a caption) and the page's number when the report has more than one sheet (named in a message), else None.
-    Returns the items, flags first, then match lines and the strip, its source carrying the page's scale_px_per_ft.
+    Lay out one sheet's sketch: the claimed flags on one page, their non-assessable areas, the features and segments on that page, its match lines, its sidewalk strip (Slice Y2) and its existing flags (pilot sweep #3: context only), in feet, the page turned by its rotation. Raises SketchError when the page has no scale or no flag has a place.
+    Takes the page's flags (list_report_flags), its drawings (list_page_drawings; strips and existing_flags optional), its match lines (each with label, x1, y1, x2, y2 and a caption) and the page's number when the report has more than one sheet (named in a message), else None.
+    Returns the items, flags first, then match lines, the strip (its source carrying the page's scale_px_per_ft) and the existing flags.
     """
     scale = flags[0]["scale_px_per_ft"] if flags else None
     if not scale:
@@ -289,17 +293,25 @@ def sketch_items(flags: list[dict[str, Any]], drawings: dict[str, Any], match_li
         points = [(float(point["x"]), float(point["y"])) for point in strip["points"]]
         if len(points) >= 3:
             items.append(SketchItem("strip", in_feet(points), {**strip, "scale_px_per_ft": scale}))
+    for existing in drawings.get("existing_flags", []):
+        outline = placed_outline(existing, scale)
+        if outline:
+            items.append(SketchItem("existing", in_feet(outline), existing))
     return items
+
+
+# Drawn as context, never fitted (the sketch is clipped to its pane)
+UNFITTED = ("strip", "existing")
 
 
 def fit_to_pane(items: list[SketchItem], pane: tuple[float, float, float, float], min_width_ft: float = 0.0,
                 page_number: Optional[int] = None) -> Fit:
     """
     Fit a sketch to the pane, keeping its proportions, with PADDING round it. Raises SketchError when a foot would print smaller than MIN_POINTS_PER_FOOT.
-    Takes the items (sketch_items, its match lines among them; a sidewalk strip is drawn but never fitted, so it can't shrink the sheet), the pane (x, bottom y, width, height, in points), the least width the drawing must make room for, in feet (a dimension drawn at scale beside it: the tax map's, the curb-to-curb), and the page's number when the report has more than one sheet (named in the message).
+    Takes the items (sketch_items, its match lines among them; a sidewalk strip and existing flags are drawn but never fitted, so they can't shrink the sheet), the pane (x, bottom y, width, height, in points), the least width the drawing must make room for, in feet (a dimension drawn at scale beside it: the tax map's, the curb-to-curb), and the page's number when the report has more than one sheet (named in the message).
     Returns the Fit, the drawing centred in the pane.
     """
-    min_x, min_y, max_x, max_y = bounds_of(point for item in items if item.kind != "strip" for point in item.points)
+    min_x, min_y, max_x, max_y = bounds_of(point for item in items if item.kind not in UNFITTED for point in item.points)
     width_ft, height_ft = max(max_x - min_x, 1.0, min_width_ft), max(max_y - min_y, 1.0)
     min_x = (min_x + max_x) / 2 - width_ft / 2
     padded_w, padded_h = width_ft * (1 + 2 * PADDING), height_ft * (1 + 2 * PADDING)

@@ -9,6 +9,8 @@ from uuid import UUID
 import pytest
 
 from api.queries.idr_flags import (
+    IN_FLIGHT_FLAG_IDS,
+    PROPERTY_FLAG_LINES,
     claim_flags_cte,
     claimed_flag_ids,
     clear_attribution,
@@ -122,7 +124,7 @@ def get_flag_row(**overrides: Any) -> dict[str, Any]:
     """
     return {"id": FLAG_ID, "project_id": "SE384", "claimed_by_idr_id": None, "claimed_by_idr_number": None,
             "deleted_at": None, "page_deleted_at": None, "pir_deleted_at": None, "property_deleted_at": None,
-            **overrides}
+            "is_existing": False, **overrides}
 
 
 def idr_flags_backend(flags: list[dict[str, Any]], in_scope: bool = True):
@@ -293,6 +295,14 @@ class TestInclude:
         with backend(flag=get_flag_row(**{deleted: NOW})) as run:
             response = admin_client.post(self.url)
         assert response.status_code == 400 and response.json() == {"detail": "Flag is deleted"}
+        assert writes(run) == []
+
+    def test_an_existing_flag_is_409_never_billed(self, admin_client):
+        # Pilot sweep #3: sidewalk that stays is never attributed
+        with backend(flag=get_flag_row(is_existing=True)) as run:
+            response = admin_client.post(self.url)
+        assert response.status_code == 409
+        assert response.json() == {"detail": "An existing flag is never billed: it can't be included"}
         assert writes(run) == []
 
     def test_a_flag_of_another_project_is_404(self, admin_client):
@@ -472,9 +482,16 @@ class TestQueries:
         sql = " ".join(claim_flags_cte("moved").split())
         assert sql.startswith("claimed_flags AS ( UPDATE icid.flags f")
         assert "SET claimed_by_idr_id = i.idr_id, is_constructed = true, constructed_on = i.report_date" in sql
-        assert "WHERE f.id IN (SELECT unnest(%s::uuid[])) AND f.claimed_by_idr_id IS NULL" in sql
+        assert "WHERE f.id IN (SELECT unnest(%s::uuid[])) AND f.claimed_by_idr_id IS NULL AND NOT f.is_existing" in sql
         reclaim = " ".join(claim_flags_cte("approved", reclaim_ids_sql("target")).split())
         assert "%s" not in reclaim and "(SELECT note_before FROM target)" in reclaim
+
+    def test_an_existing_flag_is_never_in_an_idrs_scope(self):
+        # Pilot sweep #3: one rule for the list, the rollup, in flight, Pay Items Reported and approval's claim
+        with patch(IDR_FLAGS, return_value=[]) as run:
+            list_idr_flags(IDR_ID, claimed_only=False)
+        assert "AND NOT f.is_existing" in run.call_args.args[0]
+        assert "AND NOT f.is_existing" in IN_FLIGHT_FLAG_IDS and "AND NOT f.is_existing" in PROPERTY_FLAG_LINES
 
     def test_the_release_cte_frees_every_claim_of_the_idr(self):
         sql = " ".join(release_flags_cte("moved").split())

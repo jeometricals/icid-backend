@@ -327,7 +327,7 @@ def _render(property_id: UUID, idr_id: UUID) -> ReportFile:
         number = numbers.get(page_id)
         # The drawings come back as JSON, their page ids as text
         page_drawings = {kind: [row for row in drawings.get(kind, []) if str(row.get("pir_page_id")) == str(page_id)]
-                         for kind in ("features", "segments", "strips")}
+                         for kind in ("features", "segments", "strips", "existing_flags")}
         page_lines = [{**line, "caption": match_line_caption(line["label"], number, label_pages, sheet_of_page)}
                       for line in lines if line["pir_page_id"] == page_id]
         per_page.append((number, page_flags,
@@ -519,9 +519,13 @@ def reason_text(reason: Optional[str]) -> str:
     return reason.replace("_", " ").title()
 
 
+# The materials labelled by name alone (pilot sweep #3)
+MATERIAL_LABELS = {"corner_quadrant": "Corner Qd", "existing": "Existing"}
+
+
 def material_label(item: SketchItem) -> str:
     """
-    The label printed inside a flag or an area: 4" Conc. or 7" Conc. for an assessable flag; for a driveway, its width and DW ("17.16' DW", its width across the sheet); the reason for any other flag surveyed non-assessable or area.
+    The label printed inside a flag or an area: 4" Conc. or 7" Conc. for an assessable flag; for a driveway, its width and DW ("17.16' DW", its width across the sheet); Corner Qd for a corner quadrant and Existing for an existing flag (pilot sweep #3); the reason for any other flag surveyed non-assessable or area.
     Takes the item.
     Returns the label; "" for a feature or a segment.
     """
@@ -530,6 +534,8 @@ def material_label(item: SketchItem) -> str:
             return "DW"
         min_x, _, max_x, _ = bounds_of(item.points)
         return f"{width_text(Decimal(str(round(max_x - min_x, 2))))} DW"
+    if material(item) in MATERIAL_LABELS:
+        return MATERIAL_LABELS[material(item)]
     if item.kind == "area":
         return reason_text(item.source.get("reason"))
     if item.kind != "flag":
@@ -859,8 +865,31 @@ def _driveway(c: Canvas, min_x: float, min_y: float, max_x: float, max_y: float)
         x += 3.0
 
 
+def _no_fill(c: Canvas, min_x: float, min_y: float, max_x: float, max_y: float) -> None:
+    """
+    A corner quadrant's fill (pilot sweep #3): none, its outline alone shows it.
+    Takes the canvas and the box to cover.
+    Returns nothing.
+    """
+
+
+# An existing flag's grey (pilot sweep #3)
+EXISTING_GREY = (0.86, 0.86, 0.86)
+
+
+def _grey(c: Canvas, min_x: float, min_y: float, max_x: float, max_y: float) -> None:
+    """
+    An existing flag's fill (pilot sweep #3): light grey.
+    Takes the canvas and the box to cover.
+    Returns nothing.
+    """
+    c.setFillColorRGB(*EXISTING_GREY)
+    c.rect(min_x, min_y, max_x - min_x, max_y - min_y, stroke=0, fill=1)
+
+
 # Each material's fill
-_FILLS = {"4in": _stipple, "7in": _diagonal, "non_assessable": _cross_hatch, "driveway": _driveway}
+_FILLS = {"4in": _stipple, "7in": _diagonal, "non_assessable": _cross_hatch, "driveway": _driveway,
+          "corner_quadrant": _no_fill, "existing": _grey}
 
 
 def _centre(points: list[tuple[float, float]]) -> tuple[float, float]:
@@ -881,7 +910,7 @@ _GLYPH_TEXT = {"utility_cover": "U", "mail_box": "MB", "telephone": "TEL", "cell
 def draw_glyph(c: Canvas, kind: str, x: float, y: float, size: float = 7.0) -> None:
     """
     Draw a feature's glyph, as the KEY shows it.
-    Takes the canvas, the feature type (or 'non_assessable_flag', 'north'), its centre and its size.
+    Takes the canvas, the feature type (or 'non_assessable_flag', 'corner_quadrant', 'existing', 'north'), its centre and its size.
     Returns nothing.
     """
     half = size / 2
@@ -909,6 +938,18 @@ def draw_glyph(c: Canvas, kind: str, x: float, y: float, size: float = 7.0) -> N
     elif kind == "non_assessable_flag":
         c.line(x - half, y - half, x + half, y + half)
         c.line(x - half, y + half, x + half, y - half)
+    elif kind == "corner_quadrant":
+        # A quarter circle on its right angle, as the shape is drawn
+        wedge = c.beginPath()
+        wedge.moveTo(x - half, y - half)
+        wedge.lineTo(x + half, y - half)
+        wedge.arcTo(x - 3 * half, y - 3 * half, x + half, y + half, startAng=0, extent=90)
+        wedge.close()
+        c.setFillColorRGB(1, 1, 1)
+        c.drawPath(wedge, stroke=1, fill=1)
+    elif kind == "existing":
+        c.setFillColorRGB(*EXISTING_GREY)
+        c.rect(x - half, y - half, size, size, stroke=1, fill=1)
     elif kind == "north":
         draw_north(c, x, y, 0, size)
     else:
@@ -937,7 +978,7 @@ def draw_north(c: Canvas, x: float, y: float, degrees: float, size: float = 14.0
 
 def _draw_piece(c: Canvas, item: SketchItem, points: list[tuple[float, float]], outline: bool = True) -> None:
     """
-    Draw a flag or a non-assessable area: white, filled by its material (_FILLS), outlined (an area more finely; a flag of a slab is outlined by its slab instead), and a flag surveyed non-assessable crossed through, as the KEY's Non-Assessable Flag.
+    Draw a flag, a non-assessable area or an existing flag: white, filled by its material (_FILLS), outlined (an area or an existing flag more finely; a flag of a slab is outlined by its slab instead), and a flag surveyed non-assessable crossed through, as the KEY's Non-Assessable Flag, but a corner quadrant (pilot sweep #3: the KEY has its own entry).
     Takes the canvas, the item, its points on the sheet and whether to outline it.
     Returns nothing.
     """
@@ -949,7 +990,7 @@ def _draw_piece(c: Canvas, item: SketchItem, points: list[tuple[float, float]], 
     if outline:
         c.setLineWidth(0.8 if item.kind == "flag" else 0.5)
         c.drawPath(_path(c, points), stroke=1, fill=0)
-    if item.kind == "flag" and not item.source["surveyed_is_assessable"]:
+    if item.kind == "flag" and not item.source["surveyed_is_assessable"] and material(item) != "corner_quadrant":
         min_x, min_y, max_x, max_y = bounds_of(points)
         c.setLineWidth(0.5)
         c.line(min_x, min_y, max_x, max_y)
@@ -1117,14 +1158,28 @@ def _draw_slab(c: Canvas, group: list[SketchItem], fit: Fit) -> None:
             c.line(*fit.place(run.start), *fit.place(run.end))
 
 
+def dwu_label(feature: dict[str, Any]) -> Optional[str]:
+    """
+    Label a detectable warning unit placed from its template (pilot sweep #3 D') with its size: "DWU 2'×4'", width by
+    depth in feet as entered. It bills to the contractor, so it is drawn and labelled but never in the calculations.
+    Takes the feature dict (feature_type, shape, dimensions).
+    Returns the label, or None for any other feature (it keeps its glyph).
+    """
+    dims = feature.get("dimensions") or {}
+    if feature.get("feature_type") != "detectable_warning" or feature.get("shape") != "rectangle"             or "L" not in dims or "W" not in dims:
+        return None
+    width, depth = (f"{Decimal(str(dims[side])).normalize():f}" for side in ("L", "W"))
+    return f"DWU {width}'×{depth}'"
+
+
 def _draw_item(c: Canvas, item: SketchItem, fit: Fit) -> None:
     """
-    Draw one sketch item on the sheet: a flag or a non-assessable area (_draw_piece), a feature (its outline when it has a size, cut out of its flag when it subtracts, then its glyph) or a segment (solid and thick for a curb, dashed otherwise).
+    Draw one sketch item on the sheet: a flag or a non-assessable area (_draw_piece), a feature (its outline when it has a size, cut out of its flag when it subtracts, then its glyph, or a template DWU's size, dwu_label) or a segment (solid and thick for a curb, dashed otherwise).
     Takes the canvas, the item and the sketch's Fit.
     Returns nothing.
     """
     points = [fit.place(point) for point in item.points]
-    if item.kind in ("flag", "area"):
+    if item.kind in ("flag", "area", "existing"):
         _draw_piece(c, item, points)
     elif item.kind == "feature":
         feature = item.source
@@ -1134,7 +1189,12 @@ def _draw_item(c: Canvas, item: SketchItem, fit: Fit) -> None:
             c.setLineWidth(0.5)
             c.drawPath(_path(c, points), stroke=1, fill=1 if feature.get("area_impact") == "subtract" else 0)
         x, y = _centre(points)
-        draw_glyph(c, feature["feature_type"], x, y)
+        label = dwu_label(feature)
+        if label is None:
+            draw_glyph(c, feature["feature_type"], x, y)
+        else:
+            c.setFillColorRGB(0, 0, 0)
+            _text(c, x, y - 2, label, 5, BOLD, align="centre")
     elif item.kind == "segment":
         curb = item.source["segment_type"] != "other"
         c.setStrokeColorRGB(0, 0, 0)
@@ -1455,10 +1515,31 @@ def _tax_map_corner(c: Canvas, header: dict[str, Any], sketch_width: float) -> l
     return [(left - 2, baseline - 3, right + 2, baseline + CORNER_PT + 1)]
 
 
+def _existing_labels(c: Canvas, items: list[SketchItem], fit: Fit, taken: list[Box]) -> list[Box]:
+    """
+    Label each existing flag "Existing" at its middle (pilot sweep #3), where the word fits inside it and clears what is already placed.
+    Takes the canvas, the existing flags' items, the sketch's Fit and the boxes already taken.
+    Returns the boxes the labels took.
+    """
+    placed: list[Box] = []
+    text = MATERIAL_LABELS["existing"]
+    for item in items:
+        points = [fit.place(point) for point in item.points]
+        min_x, min_y, max_x, max_y = bounds_of(points)
+        width = stringWidth(text, FONT, LABEL_PT)
+        x, y = _centre(points)
+        box = (x - width / 2, y - LABEL_PT / 2, x + width / 2, y + LABEL_PT / 2)
+        if width > max_x - min_x or LABEL_PT > max_y - min_y or _overlaps(box, taken + placed):
+            continue
+        _text(c, x, y - LABEL_PT * 0.35, text, LABEL_PT, align="centre")
+        placed.append(box)
+    return placed
+
+
 def _sketch(c: Canvas, header: dict[str, Any], items: list[SketchItem], fit: Fit, north: Optional[float],
             labels: dict[str, str], sketch_width: float) -> None:
     """
-    Draw the sketch, in the band's left part: segments, then the flags as slabs (construction_slabs), their areas, features on top, match lines and the sidewalk strip; its perimeter (_perimeter); then the labels and numbers, and the straps where they find room; the north arrow when the bearing is known.
+    Draw the sketch, in the band's left part: segments, existing flags (pilot sweep #3: context, labelled Existing where it fits), then the flags as slabs (construction_slabs), their areas, features on top, match lines and the sidewalk strip; its perimeter (_perimeter); then the labels and numbers, and the straps where they find room; the north arrow when the bearing is known.
     Takes the canvas, the header row, the items, their Fit, the north arrow's direction (None: no arrow), the labels (number_items) and the sketch's width.
     Returns nothing.
     """
@@ -1469,6 +1550,9 @@ def _sketch(c: Canvas, header: dict[str, Any], items: list[SketchItem], fit: Fit
     for item in items:
         if item.kind == "segment":
             _draw_item(c, item, fit)
+    existing = [item for item in items if item.kind == "existing"]
+    for item in existing:
+        _draw_item(c, item, fit)
     for group in slabs:
         _draw_slab(c, group, fit)
     for kind in ("area", "feature"):
@@ -1488,6 +1572,7 @@ def _sketch(c: Canvas, header: dict[str, Any], items: list[SketchItem], fit: Fit
     _draw_labels(c, pieces, labels, spots, taken)
     taken += [bounds_of(points) for _, points in pieces]
     taken += _tax_map_corner(c, header, sketch_width)
+    taken += _existing_labels(c, existing, fit, taken)
     _straps(c, slabs, fit, taken, (x + 22, y + 16, x + sketch_width - 22, y + h - 4))
     c.restoreState()
     if north is not None:
@@ -1606,17 +1691,31 @@ _KEY = (("utility_cover", "Utility Cover"), ("hydrant", "Hydrant"), ("sign_or_me
         ("non_assessable_flag", "Non-Assessable Flag"), ("north", "North"))
 
 
-def _key(c: Canvas) -> None:
+# Added to a sheet's KEY only when its sketch has one (pilot sweep #3), so other sheets print as before
+_KEY_EXTRAS = (("corner_quadrant", "Corner Quadrant (Non-Assessable)"), ("existing", "Existing"))
+
+
+def key_entries(items: list[SketchItem]) -> tuple[tuple[str, str], ...]:
+    """
+    The KEY a sheet prints: the standard glyphs, then a corner quadrant's and an existing flag's when its sketch has one.
+    Takes the sheet's items.
+    Returns the (glyph, label) pairs.
+    """
+    shown = {material(item) for item in items if item.kind in ("flag", "existing")}
+    return _KEY + tuple(entry for entry in _KEY_EXTRAS if entry[0] in shown)
+
+
+def _key(c: Canvas, entries: tuple[tuple[str, str], ...] = _KEY) -> None:
     """
     Draw the KEY strip: each glyph and what it stands for.
-    Takes the canvas.
+    Takes the canvas and the entries (key_entries).
     Returns nothing.
     """
     x, y, w, h = LEFT, 66.0, RIGHT - LEFT, 26.0
     _box(c, x, y, w, h)
     _text(c, x + 6, y + h / 2 - 2.5, "KEY", 7, BOLD)
-    step = (w - 36) / len(_KEY)
-    for index, (kind, label) in enumerate(_KEY):
+    step = (w - 36) / len(entries)
+    for index, (kind, label) in enumerate(entries):
         glyph_x = x + 34 + index * step
         draw_glyph(c, kind, glyph_x + 4, y + h / 2, 7 if kind != "north" else 10)
         _text(c, glyph_x + 12, y + h / 2 - 2.2, label, 5.5, width=step - 14)
@@ -1698,7 +1797,7 @@ def draw_report(header: dict[str, Any], measure: Measure, sheets: list[Sheet], s
         c.rect(*BAND)
         _sketch(c, header, sheet.items, sheet.fit, north, labels, sheet.layout.sketch_width)
         _calculations(c, sheet.layout, sheet.extra_lines)
-        _key(c)
+        _key(c, key_entries(sheet.items))
         _certification(c, header, signature)
         c.showPage()
     c.save()

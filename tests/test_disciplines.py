@@ -48,7 +48,7 @@ class TestPirFlagsRows:
         assert disciplines_for_report_type("PIR_FLAGS") == ("Sidewalk",)
 
     def test_sidewalk_takes_pir_flags_rows_for_quantities_only(self):
-        assert report_types_for_discipline("Sidewalk", quantities=True) == ("SWCB", "PIR_FLAGS")
+        assert report_types_for_discipline("Sidewalk", quantities=True) == ("SWCB", "PIR_FLAGS", "PIR_FEATURES")
         assert report_types_for_discipline("Sidewalk") == ("SWCB",)  # an IDR's reports: never PIR_FLAGS
         assert report_types_for_discipline("Curb", quantities=True) == ("SWCB",)
         assert "PIR_FLAGS" not in REPORT_TYPE_TO_DISCIPLINES

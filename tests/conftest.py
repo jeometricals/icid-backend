@@ -37,6 +37,17 @@ def _no_idr_segments(sql: str, params: object = None) -> list:
     return []
 
 
+def _no_idr_features(sql: str, params: object = None) -> list:
+    """
+    Stand in for the IDR-DWU statements (api.queries.idr_features) in tests that don't patch them: no IDR covers any DWU, and a deleted IDR's record of released DWU claims is empty.
+    Takes the statement and its parameters.
+    Returns the rows: one empty record for released_feature_claims, none otherwise.
+    """
+    if "released_feature_ids" in sql:
+        return [{"released": [], "taken": []}]
+    return []
+
+
 @pytest.fixture(scope="session", autouse=True)
 def no_match_lines():
     """
@@ -130,6 +141,16 @@ def no_idr_segments():
     Yields the mock of the statements.
     """
     with patch("api.queries.idr_segments.run_query", side_effect=_no_idr_segments) as run,             patch("api.services.idr_segments.list_source_quantities", return_value=[]):
+        yield run
+
+
+@pytest.fixture(scope="session", autouse=True)
+def no_idr_features():
+    """
+    Patch the IDR-DWU statements for the whole session (pilot sweep #3 D'), as no_idr_segments does for curb segments: no IDR covers any DWU unless a test patches api.queries.idr_features.run_query itself, and an approved IDR's frozen DWU rollup is empty.
+    Yields the mock of the statements.
+    """
+    with patch("api.queries.idr_features.run_query", side_effect=_no_idr_features) as run,             patch("api.services.idr_features.list_source_quantities", return_value=[]):
         yield run
 
 

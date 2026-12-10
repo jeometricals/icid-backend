@@ -54,7 +54,7 @@ PAY_ITEM_ROW = {"pay_item_uuid": PAY_ITEM_ID, "pay_item_ref": "4.01", "descripti
 FLAG_ROW = {"id": FLAG_ID, "pir_id": PIR_ID, "pir_page_id": PAGE_ID, "property_id": PROPERTY_ID, "project_id": "HWS0023", "display_order": 1,
             "added_in_field": False, "shape": "rectangle", "dimensions": {"L": 5.0, "W": 4.0}, "sketch_x": None,
             "sketch_y": None, "rotation": 0.0, "surveyed_mark": "cross", "surveyed_is_assessable": True,
-            "surveyed_non_assessable_reason": None, "surveyed_thickness": "4in", "is_constructed": False,
+            "surveyed_non_assessable_reason": None, "surveyed_thickness": "4in", "is_constructed": False, "is_existing": False,
             "pay_item_id": None, "defect_codes": [], "computed_quantity": Decimal("20.00"), "reported_quantity": None,
             "non_assessable_areas_count": 0, "non_assessable_quantity": Decimal("0"), "subtracted_quantity": Decimal("0"),
             "net_quantity": Decimal("20.00"),
@@ -942,3 +942,126 @@ class TestMeasurementFields:
         with patch(FLAGS, return_value=[{**FLAG_ROW, "measurement_id": measurement, "bundled": True}]):
             data = admin_client.get(URL).json()["data"]
         assert (data["measurement_id"], data["bundled"]) == (str(measurement), True)
+
+
+CORNER = {"shape": "corner_quadrant", "dimensions": {"H": 5.66, "C": 18, "R1": 12.58, "R2": 12, "A": 4.83, "B": 3.83}}
+CORNER_CLASSIFIED = {**CORNER, "surveyed_is_assessable": False, "surveyed_non_assessable_reason": "corner_quadrant",
+                     "pay_item_id": PAY_ITEM_ID}
+EXISTING = {"is_existing": True}
+EXISTING_ROW = {**FLAG_ROW, "is_existing": True, "surveyed_is_assessable": False,
+                "surveyed_non_assessable_reason": "existing_sidewalk"}
+
+
+class TestCornerQuadrantClassification:
+    """Pilot sweep #3 (Y5.1): a corner quadrant is always non-assessable, at 4in, and takes 4.13 AAS by default."""
+
+    def test_a_new_one_is_forced_non_assessable_at_4in_with_4_13_aas(self, admin_client):
+        body = {**BODY, **CORNER, "surveyed_thickness": "7in", "pay_item_id": None}
+        with patch(PAGES, return_value=[PAGE_ROW]), patch(CONTRACT, return_value=[AAS_ROW]) as contract, \
+                patch(FLAGS, return_value=[FLAG_ROW]) as run:
+            response = admin_client.post(FLAGS_URL, json=body)
+        assert response.status_code == 201
+        values = written(run)
+        assert values["surveyed_is_assessable"] is False
+        assert values["surveyed_non_assessable_reason"] == "corner_quadrant"
+        assert values["surveyed_thickness"] == "4in"
+        assert values["pay_item_id"] == PAY_ITEM_ID  # even with a null sent
+        assert by_number_calls(contract) == [("HWS0023", "4.13 AAS")]
+
+    def test_a_pay_item_given_is_kept(self, admin_client):
+        with patch(PAGES, return_value=[PAGE_ROW]), patch(CONTRACT, return_value=[AAS_ROW]) as contract, \
+                patch(FLAGS, return_value=[FLAG_ROW]) as run:
+            admin_client.post(FLAGS_URL, json={**BODY, **CORNER, "pay_item_id": str(PAY_ITEM_ID)})
+        assert written(run)["pay_item_id"] == PAY_ITEM_ID and by_number_calls(contract) == []
+
+    def test_becoming_one_is_classified_and_takes_the_pay_item(self, admin_client):
+        with patch(FLAGS, side_effect=[[FLAG_ROW], [FLAG_ROW]]) as run, patch(MEASUREMENTS, return_value=[]), \
+                patch(CONTRACT, return_value=[AAS_ROW]):
+            response = admin_client.patch(URL, json=CORNER)
+        assert response.status_code == 200
+        values = written(run)
+        assert (values["surveyed_is_assessable"], values["surveyed_non_assessable_reason"],
+                values["surveyed_thickness"], values["pay_item_id"]) == (False, "corner_quadrant", "4in", PAY_ITEM_ID)
+
+    def test_its_classification_cant_be_overridden(self, admin_client):
+        stored = {**FLAG_ROW, **CORNER_CLASSIFIED}
+        with patch(FLAGS, side_effect=[[stored], [stored]]) as run, patch(MEASUREMENTS, return_value=[]),                 patch(CONTRACT, return_value=[AAS_ROW]):
+            response = admin_client.patch(URL, json={"surveyed_is_assessable": True, "surveyed_non_assessable_reason": None,
+                                                     "surveyed_thickness": "7in"})
+        assert response.status_code == 200
+        values = written(run)
+        assert (values["surveyed_is_assessable"], values["surveyed_non_assessable_reason"],
+                values["surveyed_thickness"]) == (False, "corner_quadrant", "4in")
+
+    def test_leaving_the_shape_resets_it_to_assessable(self, admin_client):
+        # A8: the inspector classifies it again
+        stored = {**FLAG_ROW, **CORNER_CLASSIFIED}
+        with patch(FLAGS, side_effect=[[stored], [stored]]) as run, patch(MEASUREMENTS, return_value=[]),                 patch(CONTRACT, return_value=[AAS_ROW]):
+            response = admin_client.patch(URL, json={"shape": "rectangle", "dimensions": {"L": 5, "W": 4}})
+        assert response.status_code == 200
+        values = written(run)
+        assert (values["surveyed_is_assessable"], values["surveyed_non_assessable_reason"]) == (True, None)
+        assert values["pay_item_id"] == PAY_ITEM_ID  # its pay item stays, for the inspector to change
+
+    def test_leaving_it_with_a_reason_of_its_own_keeps_that(self, admin_client):
+        stored = {**FLAG_ROW, **CORNER_CLASSIFIED}
+        with patch(FLAGS, side_effect=[[stored], [stored]]) as run, patch(MEASUREMENTS, return_value=[]),                 patch(CONTRACT, return_value=[AAS_ROW]):
+            admin_client.patch(URL, json={"shape": "rectangle", "dimensions": {"L": 5, "W": 4},
+                                          "surveyed_non_assessable_reason": "tree"})
+        values = written(run)
+        assert (values["surveyed_is_assessable"], values["surveyed_non_assessable_reason"]) == (False, "tree")
+
+    def test_one_cant_be_existing(self, admin_client):
+        with patch(PAGES, return_value=[PAGE_ROW]), patch(FLAGS) as run:
+            response = admin_client.post(FLAGS_URL, json={**BODY, **CORNER, **EXISTING})
+        assert response.status_code == 422 and "a corner_quadrant flag can't be existing" in response.text
+        run.assert_not_called()
+        with patch(FLAGS, return_value=[EXISTING_ROW]) as run:
+            assert admin_client.patch(URL, json=CORNER).status_code == 422
+        assert run.call_count == 1
+
+
+class TestExistingFlags:
+    """Pilot sweep #3: an existing flag is sidewalk that stays, drawn for context: never billed or assessed."""
+
+    def test_a_new_one_is_non_assessable_without_a_pay_item(self, admin_client):
+        with patch(PAGES, return_value=[PAGE_ROW]), patch(CONTRACT, return_value=[AAS_ROW]) as contract, \
+                patch(FLAGS, return_value=[EXISTING_ROW]) as run:
+            response = admin_client.post(FLAGS_URL, json={**BODY, **EXISTING, "pay_item_id": str(PAY_ITEM_ID)})
+        assert response.status_code == 201 and response.json()["data"]["is_existing"] is True
+        values = written(run)
+        assert values["is_existing"] is True and values["pay_item_id"] is None
+        assert (values["surveyed_is_assessable"], values["surveyed_non_assessable_reason"]) == (False, "existing_sidewalk")
+        assert by_number_calls(contract) == []
+
+    def test_any_member_marks_one_and_its_pay_item_goes(self):
+        mapped = {**FLAG_ROW, "pay_item_id": PAY_ITEM_ID, "claimed_by_idr_id": None}
+        with signed_in(MEMBER_ROW) as member, patch(PROJECTS, return_value=ON_PROJECT), \
+                patch(FLAGS, side_effect=[[mapped], [mapped]]) as run, patch(MEASUREMENTS, return_value=[]), \
+                patch(CONTRACT, return_value=[AAS_ROW]) as contract:
+            response = member.patch(URL, json=EXISTING)
+        assert response.status_code == 200
+        values = written(run)
+        assert values["is_existing"] is True and values["pay_item_id"] is None
+        assert by_number_calls(contract) == []
+
+    def test_unmarking_one_takes_the_classification_sent(self, admin_client):
+        with patch(FLAGS, side_effect=[[EXISTING_ROW], [EXISTING_ROW]]) as run, patch(MEASUREMENTS, return_value=[]):
+            admin_client.patch(URL, json={"is_existing": False, "surveyed_is_assessable": True,
+                                          "surveyed_non_assessable_reason": None})
+        values = written(run)
+        assert (values["is_existing"], values["surveyed_is_assessable"]) == (False, True)
+
+    def test_a_claimed_flag_cant_be_marked_existing(self, admin_client):
+        claimed = {**FLAG_ROW, "claimed_by_idr_id": UUID("9b2d4f6a-8c1e-4a3b-9d5f-7e1a2b3c4d5e"),
+                   "claimed_by_idr_number": "004"}
+        with patch(FLAGS, return_value=[claimed]) as run:
+            response = admin_client.patch(URL, json=EXISTING)
+        assert response.status_code == 409
+        assert response.json() == {"detail": "A claimed flag can't be marked existing; unlock its IDR first: IDR 004"}
+        assert run.call_count == 1
+
+    def test_the_read_carries_it(self):
+        with patch(FLAGS, return_value=[]) as run:
+            list_flags(PIR_ID)
+        assert "f.is_existing" in run.call_args.args[0]

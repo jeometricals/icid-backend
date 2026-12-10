@@ -6,13 +6,14 @@ from api.db.runner import run_query
 from api.queries._shared import PARENT_COLUMNS, PAY_ITEM_OF_PROJECT, page_parents, placeholders, write_values
 from api.queries.flag_measurements import REASON_COVERS, remesh_ctes, snapshot_intent
 
-# A feature as every function here returns it: its own columns, what counts as its quantity, and its page's PIR,
-# property, project and deleted states (what the routes check before a write). Read from a row source named ft.
+# A feature as every function here returns it: its own columns (a DWU's claim by an approved IDR among them), what
+# counts as its quantity, and its page's PIR, property, project and deleted states (what the routes check before a write). Read from a row source named ft.
 _FEATURE_COLUMNS = """
             ft.feature_id, ft.pir_page_id, ft.flag_id, ft.feature_type, ft.area_impact, ft.sketch_x, ft.sketch_y,
             ft.rotation, ft.shape, ft.dimensions, ft.label, ft.pay_item_id, ft.computed_quantity, ft.reported_quantity,
             COALESCE(ft.reported_quantity, ft.computed_quantity) AS quantity,
-            ft.created_at, ft.updated_at, ft.created_by, ft.deleted_at, ft.deleted_by,""" + PARENT_COLUMNS
+            ft.created_at, ft.updated_at, ft.created_by, ft.deleted_at, ft.deleted_by, ft.claimed_by_idr_id,
+            ft.constructed_on,""" + PARENT_COLUMNS
 _FROM = page_parents("ft")
 # The columns a write sets from the request, in the order their values are passed, each with its type
 _WRITABLE_TYPES = {

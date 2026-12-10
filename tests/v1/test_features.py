@@ -50,7 +50,7 @@ FLAG_ROW = {"id": FLAG_ID, "pir_id": PIR_ID, "pir_page_id": PAGE_ID, "property_i
             "display_order": 1, "added_in_field": False, "shape": "rectangle", "dimensions": {"L": 5.0, "W": 4.0},
             "sketch_x": None, "sketch_y": None, "rotation": 0.0, "surveyed_mark": "cross",
             "surveyed_is_assessable": True, "surveyed_non_assessable_reason": None, "surveyed_thickness": "4in",
-            "is_constructed": False, "pay_item_id": None, "defect_codes": [], "computed_quantity": Decimal("20.00"),
+            "is_constructed": False, "is_existing": False, "pay_item_id": None, "defect_codes": [], "computed_quantity": Decimal("20.00"),
             "reported_quantity": None, "non_assessable_areas_count": 0, "non_assessable_quantity": Decimal("0"),
             "subtracted_quantity": Decimal("0"), "net_quantity": Decimal("20.00"), "quantity": Decimal("20.00"),
             "is_overridden": False, "quantity_delta_reason": None, "created_at": CREATED, "updated_at": CREATED,
@@ -448,3 +448,108 @@ def test_every_feature_statement_is_in_the_icid_schema():
         list_features_for_pir(PIR_ID)
     sql = run.call_args.args[0]
     assert "FROM icid.features ft" in sql and "JOIN icid.pir_pages pg" in sql and "JOIN icid.properties p" in sql
+
+
+# ---------------------------------------------------------------------------
+# Detectable warning units (pilot sweep #3 D'): the template's rectangle, its default pay item and its unit
+# ---------------------------------------------------------------------------
+
+DWU_ITEM_ID = UUID("44ab1d42-c963-4fae-b247-cc41f1f795bf")
+DWU_ITEM_ROW = {**PAY_ITEM_ROW, "pay_item_uuid": DWU_ITEM_ID, "pay_item_ref": "4.13 DE",
+                "description": "Embedded Preformed Detectable Warning Units", "unit": "SF", "budget_code": "HW-200(P)"}
+DWU = {"feature_type": "detectable_warning", "sketch_x": 400, "sketch_y": 300, "shape": "rectangle",
+       "dimensions": {"L": 2, "W": 4}}
+DWU_ROW = {**FEATURE_ROW, "feature_type": "detectable_warning", "shape": "rectangle", "dimensions": {"L": 2.0, "W": 4.0},
+           "computed_quantity": Decimal("8.00"), "quantity": Decimal("8.00"), "pay_item_id": DWU_ITEM_ID,
+           "claimed_by_idr_id": None, "constructed_on": None}
+
+
+def contract_answers(by_number: list, by_id: list):
+    """
+    Answer the contract-item reads a DWU's create makes: its default (by item number) and the pay item check (by id).
+    Takes the rows each returns.
+    Returns the side effect.
+    """
+    def answer(sql, params=None):
+        return by_id if "ci.contract_item_id = %s" in sql else by_number
+    return answer
+
+
+class TestDetectableWarningUnits:
+    def test_a_dwu_sent_without_a_pay_item_takes_4_13_de(self, admin_client):
+        with patch(PAGES, return_value=[PAGE_ROW]), \
+                patch(CONTRACT, side_effect=contract_answers([DWU_ITEM_ROW], [DWU_ITEM_ROW])) as contract, \
+                patch(FEATURES, return_value=[DWU_ROW]) as run:
+            response = admin_client.post(PAGE_FEATURES_URL, json=DWU)
+        assert response.status_code == 201
+        assert contract.call_args_list[0].args[1] == ("HWS0023", "4.13 DE")
+        values = written(run)
+        assert values["pay_item_id"] == DWU_ITEM_ID and values["computed_quantity"] == Decimal("8.00")
+        assert response.json()["data"]["claimed_by_idr_id"] is None
+
+    @pytest.mark.parametrize("rows", [[], [DWU_ITEM_ROW, {**DWU_ITEM_ROW, "budget_code": "HW-200(S)"}],
+                                      [{**DWU_ITEM_ROW, "unit": "EA"}]])
+    def test_none_several_or_one_not_in_sf_leaves_it_unmapped(self, admin_client, rows):
+        with patch(PAGES, return_value=[PAGE_ROW]), patch(CONTRACT, side_effect=contract_answers(rows, [])), \
+                patch(FEATURES, return_value=[DWU_ROW]) as run:
+            assert admin_client.post(PAGE_FEATURES_URL, json=DWU).status_code == 201
+        assert written(run)["pay_item_id"] is None
+
+    def test_a_null_pay_item_sent_is_kept(self, admin_client):
+        with patch(PAGES, return_value=[PAGE_ROW]), patch(CONTRACT, return_value=[DWU_ITEM_ROW]) as contract, \
+                patch(FEATURES, return_value=[DWU_ROW]) as run:
+            assert admin_client.post(PAGE_FEATURES_URL, json={**DWU, "pay_item_id": None}).status_code == 201
+        assert written(run)["pay_item_id"] is None and contract.call_count == 0
+
+    def test_another_feature_type_takes_no_default(self, admin_client):
+        with patch(PAGES, return_value=[PAGE_ROW]), patch(CONTRACT, return_value=[DWU_ITEM_ROW]) as contract, \
+                patch(FEATURES, return_value=[FEATURE_ROW]):
+            assert admin_client.post(PAGE_FEATURES_URL, json=BODY).status_code == 201
+        assert contract.call_count == 0
+
+    def test_a_dwu_in_a_unit_other_than_sf_is_422(self, admin_client):
+        lf_item = {**DWU_ITEM_ROW, "unit": "LF"}
+        with patch(PAGES, return_value=[PAGE_ROW]), patch(CONTRACT, return_value=[lf_item]), \
+                patch(FEATURES) as run:
+            response = admin_client.post(PAGE_FEATURES_URL, json={**DWU, "pay_item_id": str(DWU_ITEM_ID)})
+        assert response.status_code == 422
+        assert response.json()["detail"] == "A detectable warning can't be measured in LF: give it a pay item in SF"
+        run.assert_not_called()
+
+    @pytest.mark.parametrize("dimensions", [{"L": 2.125, "W": 4}, {"L": 2, "W": 4.001}])
+    def test_width_and_depth_take_two_decimal_places(self, admin_client, dimensions):
+        with patch(PAGES, return_value=[PAGE_ROW]), patch(FEATURES) as run:
+            response = admin_client.post(PAGE_FEATURES_URL, json={**DWU, "dimensions": dimensions, "pay_item_id": None})
+        assert response.status_code == 422 and "2 decimal places" in str(response.json())
+        run.assert_not_called()
+
+    @pytest.mark.parametrize("dimensions", [{"L": 0, "W": 4}, {"L": 2, "W": -1}])
+    def test_width_and_depth_are_above_zero(self, admin_client, dimensions):
+        with patch(PAGES, return_value=[PAGE_ROW]), patch(FEATURES) as run:
+            response = admin_client.post(PAGE_FEATURES_URL, json={**DWU, "dimensions": dimensions, "pay_item_id": None})
+        assert response.status_code == 422
+        run.assert_not_called()
+
+    def test_a_resize_recomputes_the_area(self, admin_client):
+        with patch(FEATURES, side_effect=[[DWU_ROW], [{**DWU_ROW, "dimensions": {"L": 2.5, "W": 4.0}}]]) as run, \
+                patch(CONTRACT, return_value=[DWU_ITEM_ROW]):
+            response = admin_client.patch(URL, json={"dimensions": {"L": 2.5, "W": 4}, "rotation": 30})
+        assert response.status_code == 200
+        values = written(run)
+        assert values["computed_quantity"] == Decimal("10.00") and values["rotation"] == 30
+
+    def test_keeping_its_pay_item_isnt_checked_for_its_unit_again(self, admin_client):
+        with patch(FEATURES, side_effect=[[DWU_ROW], [DWU_ROW]]), \
+                patch(CONTRACT, return_value=[{**DWU_ITEM_ROW, "unit": "LF"}]):
+            assert admin_client.patch(URL, json={"rotation": 90}).status_code == 200
+
+    def test_responses_carry_its_claim(self, admin_client):
+        claimed = {**DWU_ROW, "claimed_by_idr_id": UUID(int=5), "constructed_on": date(2026, 12, 9)}
+        with patch(FEATURES, return_value=[claimed]):
+            data = admin_client.get(URL).json()["data"]
+        assert (data["claimed_by_idr_id"], data["constructed_on"]) == (str(UUID(int=5)), "2026-12-09")
+
+    def test_the_statements_read_its_claim(self):
+        with patch(FEATURES, return_value=[]) as run:
+            list_features_for_pir(PIR_ID)
+        assert "ft.claimed_by_idr_id" in run.call_args.args[0] and "ft.constructed_on" in run.call_args.args[0]

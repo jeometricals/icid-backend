@@ -135,8 +135,8 @@ def delete_report_site(report_id: UUID, site_id: UUID) -> Optional[list[dict[str
 
 def site_pay_item_keys(property_id: UUID) -> Optional[list[dict[str, Any]]]:
     """
-    List the pay items a site's live, unclaimed flags and curb segments would fill once imported: what a report of the
-    IDR can't then also hold by hand.
+    List the pay items a site's live, unclaimed flags, curb segments and DWUs would fill once imported: what a report of
+    the IDR can't then also hold by hand.
     Takes the property's uuid.
     Returns {item_no, budget_code} rows, each pair once, or None on failure.
     """
@@ -155,8 +155,16 @@ def site_pay_item_keys(property_id: UUID) -> Optional[list[dict[str, Any]]]:
         JOIN icid.segments s ON s.pir_page_id = pg.pir_page_id
         JOIN icid.contract_items ci ON ci.contract_item_id = s.pay_item_id
         WHERE pir.property_id = %s AND pir.deleted_at IS NULL AND pg.deleted_at IS NULL AND s.deleted_at IS NULL
-          AND s.claimed_by_idr_id IS NULL AND COALESCE(s.reported_length_ft, s.length_ft) IS NOT NULL;"""
-    return run_query(sql, (property_id, property_id))
+          AND s.claimed_by_idr_id IS NULL AND COALESCE(s.reported_length_ft, s.length_ft) IS NOT NULL
+        UNION
+        SELECT ci.item_no, ci.budget_code
+        FROM icid.pirs pir
+        JOIN icid.pir_pages pg ON pg.pir_id = pir.id
+        JOIN icid.features ft ON ft.pir_page_id = pg.pir_page_id AND ft.feature_type = 'detectable_warning'
+        JOIN icid.contract_items ci ON ci.contract_item_id = ft.pay_item_id
+        WHERE pir.property_id = %s AND pir.deleted_at IS NULL AND pg.deleted_at IS NULL AND ft.deleted_at IS NULL
+          AND ft.claimed_by_idr_id IS NULL;"""
+    return run_query(sql, (property_id, property_id, property_id))
 
 
 def property_work_history(property_id: UUID) -> Optional[list[dict[str, Any]]]:

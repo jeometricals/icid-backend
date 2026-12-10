@@ -1,5 +1,5 @@
 """
-An IDR's pay items by source (Slice V1): what its flags, its curb segments, the pay items entered on its sites and its
+An IDR's pay items by source (Slice V1): what its flags, its curb segments, its DWUs, the pay items entered on its sites and its
 reports' own (hand-entered) pay items each add to a pay item, and the total; and the lines the export prints for a
 report's sites.
 
@@ -10,15 +10,17 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Optional
 from uuid import UUID
 
+from api.queries.idr_features import list_idr_features
 from api.queries.idr_flags import list_idr_flags
 from api.queries.idr_segments import list_idr_segments
 from api.schemas.property import display_address_of
+from api.services.idr_features import IdrFeatureError, feature_rollup
 from api.services.idr_flags import IdrFlagError, flag_rollup, is_frozen
 from api.services.idr_segments import IdrSegmentError, segment_rollup
 from api.services.quantities import canonical_unit, extract_rows
 
 CENT = Decimal("0.01")
-_SOURCES = ("flags", "segments", "sites", "manual")
+_SOURCES = ("flags", "segments", "features", "sites", "manual")
 
 
 def _key(item_no: Any, budget_code: Any) -> tuple[str, str]:
@@ -52,13 +54,13 @@ def _amount(value: Decimal) -> float:
 def pay_item_sources(idr: dict[str, Any], reports: list[dict[str, Any]], site_items: list[dict[str, Any]],
                      report_id: Optional[UUID] = None) -> dict[str, Any]:
     """
-    Sum an IDR's pay items over their four sources: its flags and curb segments (live before approval, frozen after),
+    Sum an IDR's pay items over their five sources: its flags, curb segments and DWUs (live before approval, frozen after),
     the pay items entered on its sites, and its reports' own pay items (every General, SWCB and AC report but an
     auto-generated General; only report_id's when it is given). A source that adds nothing to a pay item is 0. A site's
     override (Slice X.1) is among the sites' (site_lines mark it overrides_auto) and its flags and segments of that pay
     item add nothing (the rollups leave them out); one an approval dropped (override_dropped) is left out.
     Takes the IDR dict, its reports, its site pay items (idr_site_pay_items) and the report to take hand-entered items from (None for all).
-    Returns the dict a PayItemSourcesData is made of, its pay items by item number then budget code; raises IdrFlagError or IdrSegmentError when the drawings can't be read.
+    Returns the dict a PayItemSourcesData is made of, its pay items by item number then budget code; raises IdrFlagError, IdrSegmentError or IdrFeatureError when the drawings can't be read.
     """
     lines: dict[tuple[str, str], dict[str, Any]] = {}
 
@@ -73,7 +75,8 @@ def pay_item_sources(idr: dict[str, Any], reports: list[dict[str, Any]], site_it
         entry["unit"] = entry["unit"] or canonical_unit(unit)
         return entry
 
-    for source, rollup in (("flags", flag_rollup(idr)), ("segments", segment_rollup(idr))):
+    for source, rollup in (("flags", flag_rollup(idr)), ("segments", segment_rollup(idr)),
+                           ("features", feature_rollup(idr))):
         for row in rollup:
             line(row["pay_item_ref"], row["budget_code"], row["description"], row["unit"])[source] += Decimal(str(row["amount"]))
     for item in site_items:
@@ -125,12 +128,12 @@ def site_export_lines(site_items: list[dict[str, Any]], report_id: UUID) -> list
 
 def site_auto_amount(idr: dict[str, Any], property_id: UUID, contract_item_id: UUID) -> Optional[tuple[Decimal, str]]:
     """
-    Work out what a site's flags and curb segments come to for one pay item in an IDR, as its own page's table shows it
+    Work out what a site's flags, curb segments and DWUs come to for one pay item in an IDR, as its own page's table shows it
     and an override replaces it (Slice X.1): the counting ones (attributed, or claimed once approved) on the property
     with that pay item and an amount, summed in its unit, to 2 decimal places.
     Takes the IDR dict, the property's uuid and the contract item's uuid.
-    Returns (the amount, the unit), or None when none of its flags or segments fill that pay item; raises IdrFlagError
-    or IdrSegmentError when they can't be read.
+    Returns (the amount, the unit), or None when none of its flags, segments or DWUs fill that pay item; raises
+    IdrFlagError, IdrSegmentError or IdrFeatureError when they can't be read.
     """
     flags = list_idr_flags(idr["idr_id"], is_frozen(idr))
     if flags is None:
@@ -138,7 +141,10 @@ def site_auto_amount(idr: dict[str, Any], property_id: UUID, contract_item_id: U
     segments = list_idr_segments(idr["idr_id"], is_frozen(idr))
     if segments is None:
         raise IdrSegmentError("Failed to load the IDR's curb segments")
-    drawings = [row for row in flags + segments
+    features = list_idr_features(idr["idr_id"], is_frozen(idr))
+    if features is None:
+        raise IdrFeatureError("Failed to load the IDR's detectable warning units")
+    drawings = [row for row in flags + segments + features
                 if row["state"] in ("attributed", "claimed") and row["amount"] is not None
                 and row["property_id"] == property_id and row["pay_item_id"] == contract_item_id]
     if not drawings:

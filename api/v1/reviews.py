@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 
 from api.queries.assessment_clip_audits import list_clip_inputs
 from api.queries.idr_flags import claimed_flag_ids, released_claims
+from api.queries.idr_features import claimed_feature_ids, released_feature_claims
 from api.queries.idr_segments import claimed_segment_ids, released_segment_claims
 from api.queries.idrs import (
     IdrNumberTakenError,
@@ -40,6 +41,7 @@ from api.schemas.field_edit import PayItemsUntouched
 from api.services.auth import current_admin, current_user, demo_idr_fence, require_project_role
 from api.services.field_edits import FieldEditError, untouched_message, untouched_pay_items
 from api.services.idr_flags import IdrFlagError, attributed_flag_ids
+from api.services.idr_features import IdrFeatureError, attributed_feature_ids
 from api.services.idr_segments import IdrSegmentError, attributed_segment_ids
 from api.services.idr_purge import purge_idr
 from api.services.property_line import flag_clips
@@ -122,8 +124,8 @@ def _pay_items_waiting(idr: dict[str, Any], user: UserOut) -> Optional[JSONRespo
 
 def _flags(count: int, noun: str = "flag") -> str:
     """
-    Say how many flags (or curb segments), for a message.
-    Takes the count and the noun ("flag" or "segment").
+    Say how many flags (or curb segments, or DWUs), for a message.
+    Takes the count and the noun ("flag", "segment" or "DWU").
     Returns "1 flag" or "3 flags".
     """
     return f"{count} {noun}{'' if count == 1 else 's'}"
@@ -280,12 +282,13 @@ def approve_at_stage2(idr_id: UUID, user: UserOut = Depends(resident_engineer)) 
     if quantity_rows is None:
         raise HTTPException(status_code=500, detail="Failed to load IDR reports")
 
-    # The flags and curb segments it would claim, read now as its quantities are; the statement claims those still
-    # unclaimed
+    # The flags, curb segments and DWUs it would claim, read now as its quantities are; the statement claims those
+    # still unclaimed
     try:
         flag_ids = attributed_flag_ids(idr)
         segment_ids = attributed_segment_ids(idr)
-    except (IdrFlagError, IdrSegmentError) as exc:
+        feature_ids = attributed_feature_ids(idr)
+    except (IdrFlagError, IdrSegmentError, IdrFeatureError) as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
     # The part of each of those flags outside its page's sidewalk strip isn't assessed to the homeowner (Slice Y2):
@@ -301,7 +304,7 @@ def approve_at_stage2(idr_id: UUID, user: UserOut = Depends(resident_engineer)) 
 
     try:
         rows = approve_stage2(idr_id, user.uuid, signature_copy, as_reviewer, quantity_rows, flag_ids, segment_ids,
-                              clips)
+                              clips, feature_ids)
     except Exception:
         logger.warning("Approval of IDR %s failed after its RE signature was copied; %s is left orphaned", idr_id, signature_copy)
         raise
@@ -314,18 +317,22 @@ def approve_at_stage2(idr_id: UUID, user: UserOut = Depends(resident_engineer)) 
     dropped = len(flag_ids) - claimed
     segments_claimed = rows[0].get("segments_claimed", 0)
     segments_dropped = len(segment_ids) - segments_claimed
+    features_claimed = rows[0].get("features_claimed", 0)
+    features_dropped = len(feature_ids) - features_claimed
     overrides_dropped = rows[0].get("overrides_dropped", 0)
-    left_out = [_flags(count, noun) for count, noun in ((dropped, "flag"), (segments_dropped, "segment")) if count]
+    left_out = [_flags(count, noun) for count, noun in
+                ((dropped, "flag"), (segments_dropped, "segment"), (features_dropped, "DWU")) if count]
     if left_out:
-        many = dropped + segments_dropped > 1
+        many = dropped + segments_dropped + features_dropped > 1
         response.message = (f"IDR approved; {' and '.join(left_out)} already claimed by another IDR "
                             f"{'were' if many else 'was'} left out")
     if overrides_dropped:
         many = overrides_dropped > 1
         response.message += (f"; {_flags(overrides_dropped, 'site override')} {'were' if many else 'was'} dropped, "
-                             f"{'their' if many else 'its'} flags or curb segments already claimed")
+                             f"{'their' if many else 'its'} flags, curb segments or DWUs already claimed")
     response.flags_claimed, response.flags_dropped = claimed, dropped
     response.segments_claimed, response.segments_dropped = segments_claimed, segments_dropped
+    response.features_claimed, response.features_dropped = features_claimed, features_dropped
     response.overrides_dropped = overrides_dropped
     return response
 
@@ -374,6 +381,7 @@ def unlock_idr(idr_id: UUID, user: UserOut = Depends(current_admin)) -> IdrRespo
     response = _moved(rows, "IDR unlocked for RE review")
     response.flags_released = rows[0].get("flags_released", 0)
     response.segments_released = rows[0].get("segments_released", 0)
+    response.features_released = rows[0].get("features_released", 0)
     return response
 
 
@@ -389,14 +397,15 @@ def delete_idr(idr_id: UUID, user: UserOut = Depends(current_admin)) -> IdrRespo
     if idr["deleted_at"] is not None:
         return IdrResponse(status="success", message="IDR was already deleted", data=Idr.model_validate(idr))
 
-    # The flags and curb segments it claimed, recorded with the delete; only its own unlock or delete changes them
+    # The flags, curb segments and DWUs it claimed, recorded with the delete; only its own unlock or delete changes them
     claimed = claimed_flag_ids(idr_id)
     claimed_segments = claimed_segment_ids(idr_id)
+    claimed_features = claimed_feature_ids(idr_id)
 
-    if claimed is None or claimed_segments is None:
+    if claimed is None or claimed_segments is None or claimed_features is None:
         raise HTTPException(status_code=500, detail="Failed to read the IDR's flags")
 
-    rows = admin_delete_idr(idr_id, user.uuid, claimed, claimed_segments)
+    rows = admin_delete_idr(idr_id, user.uuid, claimed, claimed_segments, claimed_features)
 
     if rows is None:
         raise HTTPException(status_code=500, detail="Failed to delete IDR")
@@ -407,7 +416,8 @@ def delete_idr(idr_id: UUID, user: UserOut = Depends(current_admin)) -> IdrRespo
 
     return IdrResponse(status="success", message="IDR deleted", data=Idr.model_validate(rows[0]),
                        flags_released=rows[0].get("flags_released", 0),
-                       segments_released=rows[0].get("segments_released", 0))
+                       segments_released=rows[0].get("segments_released", 0),
+                       features_released=rows[0].get("features_released", 0))
 
 
 SLOT_CONFLICT = {409: {"model": IdrConflict, "description": "Another IDR holds this one's day or its IDR number"}}
@@ -467,6 +477,21 @@ def undelete_idr_record(idr_id: UUID, user: UserOut = Depends(current_admin)) ->
         )
         return JSONResponse(status_code=409, content=conflict.model_dump(mode="json"))
 
+    # And its DWUs, as its flags
+    released_features = released_feature_claims(idr_id)
+
+    if released_features is None:
+        raise HTTPException(status_code=500, detail="Failed to read the IDR's released DWUs")
+
+    if released["status_before"] == "approved" and released_features["taken"]:
+        taken = released_features["taken"]
+        conflict = IdrConflict(
+            detail=f"{_flags(len(taken), 'DWU')} this IDR claimed {'is' if len(taken) == 1 else 'are'} now "
+                   f"claimed by IDR {taken[0]['claimed_by_idr_number'] or 'without a number'}; unlock that IDR first",
+            existing_idr_id=taken[0]["claimed_by_idr_id"],
+        )
+        return JSONResponse(status_code=409, content=conflict.model_dump(mode="json"))
+
     # Written only if the IDR comes back approved, in the statement that brings it back
     quantity_rows = quantity_rows_for_idr(idr)
 
@@ -494,7 +519,8 @@ def undelete_idr_record(idr_id: UUID, user: UserOut = Depends(current_admin)) ->
     )
     return IdrResponse(status="success", message=message, data=Idr.model_validate(rows[0]),
                        flags_claimed=rows[0].get("flags_claimed", 0),
-                       segments_claimed=rows[0].get("segments_claimed", 0))
+                       segments_claimed=rows[0].get("segments_claimed", 0),
+                       features_claimed=rows[0].get("features_claimed", 0))
 
 
 @router.delete("/{idr_id}/admin/permanent", status_code=204)

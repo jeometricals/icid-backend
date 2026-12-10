@@ -10,8 +10,8 @@ from typing import Any, Optional
 from api.services.budget_rollup import money
 from api.services.csv_files import csv_bytes, file_token, today_in_new_york
 
-COLUMNS = ("Scope", "Item No", "Budget Code", "Unit", "Description", "Approved Qty", "Approved Count", "In Flight Qty",
-           "In Flight Count", "Unclaimed Qty", "Unclaimed Count", "Live Total Qty", "Live Total Count", "% Approved")
+COLUMNS = ("Scope", "Item No", "Budget Code", "Unit", "Description", "Approved Qty", "In Flight Qty", "Unclaimed Qty",
+           "Live Total Qty", "% Approved")
 # The table's four states, in its column order
 STATES = ("approved", "in_flight", "unclaimed", "live_total")
 
@@ -36,12 +36,12 @@ def _percent(value: Optional[float]) -> str:
 
 def scope_lines(scope: str, pay_items: list[dict[str, Any]]) -> list[list[str]]:
     """
-    One rollup's rows: a row per pay item, its quantities and counts in each state and its approved share.
+    One rollup's rows: a row per pay item, its quantity in each state and its approved share.
     Takes the scope's name (the project, a task order's number or a site's address) and the rollup's pay_items.
     Returns the rows as text.
     """
     return [[scope, item["item_no"], item["budget_code"], item["unit"], item["description"],
-             *(cell for state in STATES for cell in (_quantity(item[state]["quantity"]), str(item[state]["flag_count"]))),
+             *(_quantity(item[state]["quantity"]) for state in STATES),
              _percent(item["approved_pct"])] for item in pay_items]
 
 

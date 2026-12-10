@@ -5,6 +5,7 @@ from uuid import UUID
 
 import pytest
 
+from api.queries.flag_measurements import list_remesh_neighbours
 from tests.conftest import ADMIN_USER_ROW, signed_in
 
 # ---------------------------------------------------------------------------
@@ -46,7 +47,7 @@ def neighbour(n: int, x: float, **changes) -> dict:
     return {"id": flag_id(n), "display_order": n, "measurement_id": UUID(f"a1000000-0000-4000-8000-00000000000{n}"),
             "shape": "rectangle", "dimensions": {"L": 5, "W": 5}, "sketch_x": x, "sketch_y": 300, "rotation": 0,
             "surveyed_thickness": "4in", "surveyed_is_assessable": True, "pay_item_id": None, "claimed_by_idr_id": None,
-            "claimed_by_idr_number": None, "scale_px_per_ft": Decimal("16"), "bundled": False, "frozen": False,
+            "claimed_by_idr_number": None, "scale_px_per_ft": Decimal("16"), "bundled": False, "frozen": False, "is_existing": False,
             **changes}
 
 
@@ -130,6 +131,20 @@ class TestBundle:
         assert response.status_code == 422
         assert response.json()["detail"] == "corner_quadrant cannot be bundled: Flag 2"
         assert not any("bd_new AS" in call.args[0] for call in run.call_args_list)
+
+    def test_an_existing_flag_is_never_bundled_422(self, admin_client):
+        # Pilot sweep #3
+        with patch(PAGES, return_value=[PAGE_ROW]), \
+                patch(MEASUREMENTS, side_effect=measurements((A, {**B, "is_existing": True}))) as run:
+            response = admin_client.post(URL, json={"flag_ids": [str(A["id"]), str(B["id"])], "outer_dimensions": OUTLINE})
+        assert response.status_code == 422
+        assert response.json()["detail"] == "An existing flag cannot be bundled: Flag 2"
+        assert not any("bd_new AS" in call.args[0] for call in run.call_args_list)
+
+    def test_the_neighbours_read_carries_is_existing(self):
+        with patch(MEASUREMENTS, return_value=[]) as run:
+            list_remesh_neighbours(PAGE_ID)
+        assert "f.is_existing" in run.call_args.args[0]
 
     @pytest.mark.parametrize("ids, page, detail", [
         ([1], (A, B), "A bundle takes at least two flags"),

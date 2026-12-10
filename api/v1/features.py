@@ -10,11 +10,13 @@ from api.queries.features import (
     soft_delete_feature,
     update_feature,
 )
+from api.queries.contract_items import get_project_pay_item
 from api.queries.flags import get_flag
 from api.schemas.auth import UserOut
-from api.schemas.feature import FeatureCreate, FeatureListResponse, FeatureOut, FeatureResponse, FeatureUpdate
+from api.schemas.feature import DWU_TYPE, FeatureCreate, FeatureListResponse, FeatureOut, FeatureResponse, FeatureUpdate
 from api.services.auth import current_user, feature_member, no_demo_pir_writes, pir_member, pir_page_member
 from api.services.flag_area import compute_area
+from api.services.flag_pay_items import DWU_UNIT, default_dwu_pay_item_id, dwu_unit
 from api.v1._shared import (
     PAGE_CHAIN,
     PAGE_DELETED,
@@ -78,6 +80,23 @@ def _check_flag(pir_page_id: UUID, flag_id: Optional[UUID]) -> None:
         raise HTTPException(status_code=400, detail=FLAG_ELSEWHERE)
 
 
+def _check_dwu_pay_item(project_id: str, feature: FeatureCreate, new: bool) -> None:
+    """
+    Refuse a pay item a detectable warning unit can't be billed in: one newly given it in another unit than SF (its
+    area is what bills). Another feature type, or a DWU keeping its pay item, isn't checked here.
+    Takes the project id, the checked feature and whether its pay item is newly given.
+    Returns nothing; raises 422 for a unit a DWU can't be measured in (another project's pay item is check_pay_item's).
+    """
+    if feature.feature_type != DWU_TYPE or feature.pay_item_id is None or not new:
+        return
+    pay_item = get_project_pay_item(project_id, feature.pay_item_id)
+    if pay_item is not None and dwu_unit(pay_item["unit"]) is None:
+        raise HTTPException(
+            status_code=422,
+            detail=f"A detectable warning can't be measured in {pay_item['unit']}: give it a pay item in {DWU_UNIT}",
+        )
+
+
 def _response(row: dict[str, Any], message: str) -> FeatureResponse:
     """
     Wrap one feature in the response envelope.
@@ -125,14 +144,17 @@ def create_page_feature(
     body: FeatureCreate, page: dict = Depends(_feature_writer_on_page), user: UserOut = Depends(current_user)
 ) -> FeatureResponse:
     """
-    Add a feature to a page, created by the signed-in user, its area computed from its shape (when it has one). For a user on the page's project, or an admin; not a demo user. Nobody adds to a replaced page; only an admin adds to a page of a soft-deleted PIR or property.
+    Add a feature to a page, created by the signed-in user, its area computed from its shape (when it has one). A detectable warning sent without a pay_item_id takes 4.13 DE when the project has exactly one in SF (default_dwu_pay_item_id). For a user on the page's project, or an admin; not a demo user. Nobody adds to a replaced page; only an admin adds to a page of a soft-deleted PIR or property.
     Takes the feature in the body (checked by FeatureCreate), the page (loaded by _feature_writer_on_page) and the user.
-    Returns 201 with a FeatureResponse; raises 400 for a deleted page, PIR or property, a pay item of another project or a flag that isn't a live flag on the page, 403 for a demo user or a user who isn't on the project, 404 for an unknown page and 422 for values that break a rule.
+    Returns 201 with a FeatureResponse; raises 400 for a deleted page, PIR or property, a pay item of another project or a flag that isn't a live flag on the page, 403 for a demo user or a user who isn't on the project, 404 for an unknown page and 422 for values that break a rule or a DWU's pay item in another unit than SF.
     """
     if page["deleted_at"] is not None:
         raise HTTPException(status_code=400, detail=PAGE_DELETED)
     refuse_deleted_chain(page, user, PAGE_CHAIN)
+    if body.feature_type == DWU_TYPE and "pay_item_id" not in body.model_fields_set:
+        body = body.model_copy(update={"pay_item_id": default_dwu_pay_item_id(page["project_id"])})
     check_pay_item(page["project_id"], body.pay_item_id)
+    _check_dwu_pay_item(page["project_id"], body, new=True)
     _check_flag(page["pir_page_id"], body.flag_id)
 
     row = create_feature(page["pir_page_id"], user.uuid, body.model_dump(), _area(body))
@@ -172,6 +194,8 @@ def update_feature_record(
     require_dimensions_with_shape(changes, found["shape"])
     merged = validated(FeatureCreate, {**{field: found[field] for field in FeatureCreate.model_fields}, **changes})
     check_pay_item(found["project_id"], merged.pay_item_id)
+    _check_dwu_pay_item(found["project_id"], merged, new=merged.pay_item_id != found["pay_item_id"]
+                        or merged.feature_type != found["feature_type"])
     _check_flag(found["pir_page_id"], merged.flag_id)
 
     row = update_feature(feature_id, merged.model_dump(), _area(merged))

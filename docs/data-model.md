@@ -733,6 +733,13 @@ The same for curb segments (migration 044, curb billing): `idr_id`, `segment_id`
 DELETE CASCADE**; `idx_idr_segment_attributions_segment`), `action`, `set_by` and `set_at` as above, PK `(idr_id,
 segment_id)`. Set through `/v1/idrs/{id}/attributed-segments/{segment_id}/exclude` and `/include`.
 
+### idr_feature_attributions
+
+The same for detectable warning units (migration 066, pilot sweep #3 D'): `idr_id` (FK → `idrs`, **ON DELETE
+CASCADE**), `feature_id` (FK → `features.feature_id`, **ON DELETE CASCADE**; `idx_idr_feature_attributions_feature`),
+`action`, `set_by` (FK → `users`, ON DELETE SET NULL) and `set_at` as above, PK `(idr_id, feature_id)`. Set through
+`/v1/idrs/{id}/attributed-features/{feature_id}/exclude` and `/include`; only a `detectable_warning` feature is taken.
+
 ### non_assessable_areas
 
 The parts of a flag that are not assessed (a driveway, grass, ...), one row each. Added by migration 034. Each is
@@ -772,10 +779,11 @@ users only read. There is no un-delete.
 | `sketch_x`, `sketch_y`, `rotation` | REAL NOT NULL | Its place on the page |
 | `shape`, `dimensions` | TEXT, JSONB | Set together or not at all (`chk_features_shape_dimensions`); a flag's shapes and `circle` (`{r}`, area πr²) |
 | `label` | TEXT | Trimmed, at most 200 characters |
-| `pay_item_id` | UUID | FK → `contract_items`, **ON DELETE SET NULL**; one of the project's |
-| `computed_quantity` | NUMERIC | Its area in square feet when it has a shape |
-| `reported_quantity` | NUMERIC | An override, above 0; what a `subtract` feature takes off is this or else its area |
+| `pay_item_id` | UUID | FK → `contract_items`, **ON DELETE SET NULL**; one of the project's. Only a `detectable_warning` (a DWU) bills it, in SF; a DWU created without one takes 4.13 DE when the project has exactly one in SF |
+| `computed_quantity` | NUMERIC | Its area in square feet when it has a shape (a DWU's width × depth) |
+| `reported_quantity` | NUMERIC | An override, above 0; what a `subtract` feature takes off is this or else its area, and what a DWU bills |
 | `created_by`, `deleted_at`, `deleted_by` | | As on `non_assessable_areas` |
+| `claimed_by_idr_id`, `constructed_on` | UUID, DATE | A DWU's claim by the IDR that approved it (migration 066): FK → `idrs`, no action; both or neither (`chk_features_claim_consistent`); `idx_features_claimed_by_idr` |
 
 ### segments
 
@@ -1126,6 +1134,7 @@ content as TEXT, linked to a report and a form template).
 | 063 | `063_corner_quadrant_shape.sql` | Slice Y5 | Widened `chk_flags_shape` and `chk_flag_measurements_outer_shape` to take `corner_quadrant`, keeping every value they had; areas' and features' shapes unchanged. Changes no row. Run before the Y5 deploy. |
 | 064 | `064_non_assessable_flag_pay_items.sql` | Pilot sweep #2 | Data only: every live, unclaimed, non-assessable flag without a pay item takes its thickness's sidewalk item (4in and 7in_as_4in 4.13 AAS, 7in 4.13 BAS) when its project has exactly one contract item under that number (any budget code) in a flag unit, and a live bundle of such flags the same; else it stays unmapped. Returns the counts. 26 flags on prod (HWS0023, 313 38 Street), no bundle. |
 | 065 | `065_tax_map_depth.sql` | Pilot sweep #2 | Added `properties.tax_map_depth_ft` (NUMERIC(10,2)), MapPLUTO's `LotDepth`, with `chk_properties_tax_map_depth` (above 0, below 1000, only beside a frontage). Filled by `scripts/backfill_mappluto.py --depth`. Run before the sweep's deploy. |
+| 066 | `066_pilot_sweep_3.sql` | Pilot sweep #3 | Added `flags.is_existing` (BOOLEAN NOT NULL DEFAULT false) with `chk_flags_existing_unbilled` (no pay item, not assessable, never claimed) and `chk_flags_existing_not_corner_quadrant`; widened `chk_flags_non_assessable_reason` with `corner_quadrant`; added `ped_ramp_attributes.dw_width_ft` (NUMERIC(10,2), 0 or more). Backfill: every unclaimed corner-quadrant flag made non-assessable (`corner_quadrant`), 4in, with 4.13 AAS when its project has exactly one in a flag unit; returns the flags it changed. Prod: 0 (it had no corner-quadrant flags at 2026-11-20, nor at 2026-12-10); dev: 2 (Y4B TEST). D' (DWUs): added `features.claimed_by_idr_id` (FK to `idrs`, no action) and `constructed_on`, CHECK `chk_features_claim_consistent`, `idx_features_claimed_by_idr`; created `idr_feature_attributions` (PK `(idr_id, feature_id)`, FKs to `idrs` and `features` ON DELETE CASCADE, to `users` for `set_by` ON DELETE SET NULL: 50 → 51 FKs to `users`); widened `chk_quantities_source` with `from_features`; soft-deleted 313 38 Street's 5-sided polygon DWU (feature `b456852a-...`, page 2, 19.28 SF, unbilled). Safe to run twice. Run before the sweep's deploy. |
 | 046 | `046_pir_match_lines.sql` | R1h.1a | Created `pir_match_lines` (FK to `pir_pages`, no action; to `users` for `created_by` and, ON DELETE SET NULL, `deleted_by`: 28 → 30 FKs to `users`; CHECKs `chk_match_lines_label` and `chk_match_lines_length`; partial unique `pir_match_lines_page_label_live_uq` and `pir_match_lines_page_idx`). No existing row changed. |
 | 038 | `038_construction_report_fields.sql` | R1h | Created the enum `icid.compass_point` (`N` `NE` `E` `SE` `S` `SW` `W` `NW`) and added `pirs.north_bearing` (that type) and `pir_annotations.date_notice_issued`, `date_excavated` and `date_constructed` (DATE), all nullable. No existing row changed. |
 | 037 | `037_flag_idr_attribution.sql` | R1f | Added `idrs.task_order_id` (FK to `task_orders`, no action; `idx_idrs_task_order`), `flags.claimed_by_idr_id` (FK to `idrs`, no action; `idx_flags_claimed_by_idr`) and `flags.constructed_on` with CHECK `chk_flags_claim_consistent`, `idx_flags_scope_rollup`, and `quantities.source` (`manual`, the default every existing row got, or `from_flags`; CHECK `chk_quantities_source`). Created `idr_flag_attributions` (PK `(idr_id, flag_id)`, FKs to `idrs` and `flags` ON DELETE CASCADE, to `users` for `set_by` ON DELETE SET NULL: 26 → 27 FKs to `users`). No existing row changed meaning: no flag was constructed. |
@@ -1151,6 +1160,7 @@ Where each current column came from:
 | `properties` | `community_board`, `chk_properties_community_board_length` | 043 |
 | `idr_segment_attributions`; `segments.claimed_by_idr_id`, `constructed_on`, `chk_segments_claim_consistent`, `idx_segments_claimed_by_idr`; `chk_quantities_source` with `from_segments` | all | 044 |
 | `pir_match_lines` | all | 046 |
+| `idr_feature_attributions`; `features.claimed_by_idr_id`, `constructed_on`, `chk_features_claim_consistent`, `idx_features_claimed_by_idr`; `chk_quantities_source` with `from_features` | all | 066 |
 | `ped_ramp_corners`, `ped_ramp_attributes`; `properties.corner_id`, `chk_properties_corner_kind`, `idx_properties_corner` | all | 047 |
 | `ped_ramp_inspections`; `ped_ramp_attributes.ramp_location_code`; DOT's lists in `ped_ramp_corners_entity_check`, `_curb_material_check`, `ped_ramp_attributes_dws_color_check`, `_dws_material_check` | all | 048 |
 | `ped_ramp_tifs` | all | 049 |

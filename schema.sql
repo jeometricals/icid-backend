@@ -322,7 +322,7 @@ CREATE TABLE icid.quantities (
     unit           TEXT,
     created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     -- manual: a report's pay item; from_flags: the IDR's attributed flags rolled up per pay item (migrations/037)
-    source         TEXT NOT NULL DEFAULT 'manual' CONSTRAINT chk_quantities_source CHECK (source IN ('manual', 'from_flags', 'from_segments', 'from_sites'))
+    source         TEXT NOT NULL DEFAULT 'manual' CONSTRAINT chk_quantities_source CHECK (source IN ('manual', 'from_flags', 'from_segments', 'from_sites', 'from_features'))
 );
 
 CREATE INDEX idx_quantities_project_date ON icid.quantities(project_id, report_date);
@@ -496,6 +496,9 @@ CREATE TABLE icid.ped_ramp_attributes (
     dws_aligned_with_ramp             TEXT CHECK (dws_aligned_with_ramp IN ('yes', 'no', 'na')),
     dws_left_offset_from_curb_in      NUMERIC CHECK (dws_left_offset_from_curb_in >= 0),
     dws_right_offset_from_curb_in     NUMERIC CHECK (dws_right_offset_from_curb_in >= 0),
+    -- The detectable warning's width in feet as entered (its depth is always 2 ft; pilot sweep #3, migrations/066)
+    dw_width_ft                       NUMERIC(10,2) CONSTRAINT chk_ped_ramp_attributes_dw_width
+                                          CHECK (dw_width_ft IS NULL OR dw_width_ft >= 0),
     -- DOT's lists (048; one-way: yellow, preformed_plastic, cast_in_place_plastic and the material's other dropped)
     dws_color                         TEXT CONSTRAINT ped_ramp_attributes_dws_color_check CHECK (dws_color IN (
                                           'red', 'white', 'dark_on_light', 'light_on_dark', 'other')),
@@ -870,6 +873,8 @@ CREATE TABLE icid.flags (
     measurement_id                  UUID NOT NULL REFERENCES icid.flag_measurements(measurement_id),
     area_share_fraction             NUMERIC(5,4) NOT NULL DEFAULT 1.0000,
     pir_flag_no                     TEXT,
+    -- Sidewalk that stays as it is, drawn for context: never billed, assessed or claimed (pilot sweep #3, migrations/066)
+    is_existing                     BOOLEAN NOT NULL DEFAULT false,
     CONSTRAINT chk_flags_display_order CHECK (display_order >= 0),
     CONSTRAINT chk_flags_shape
         CHECK (shape IN ('rectangle', 'trapezoid', 'triangle', 'polygon', 'arc', 'corner_quadrant')),
@@ -881,7 +886,7 @@ CREATE TABLE icid.flags (
                                            'tree', 'driveway', 'grass', 'dirt', 'existing_sidewalk', 'asphalt',
                                            'tree_pit', 'landmark', 'vault', 'subway', 'scaffolding',
                                            'other_perm_obstruction', 'other_temp_obstruction',
-                                           'outside_property_line')),
+                                           'outside_property_line', 'corner_quadrant')),
     CONSTRAINT chk_flags_thickness CHECK (surveyed_thickness IN ('4in', '7in', '7in_as_4in')),
     CONSTRAINT chk_flags_reported_quantity CHECK (reported_quantity IS NULL OR reported_quantity > 0),
     CONSTRAINT chk_flags_live_on_a_page CHECK (pir_page_id IS NOT NULL OR deleted_at IS NOT NULL),
@@ -892,7 +897,10 @@ CREATE TABLE icid.flags (
         OR (claimed_by_idr_id IS NOT NULL AND is_constructed = true AND constructed_on IS NOT NULL)),
     CONSTRAINT chk_flags_area_share_fraction CHECK (area_share_fraction > 0 AND area_share_fraction <= 1),
     CONSTRAINT chk_flags_pir_flag_no
-        CHECK (pir_flag_no IS NULL OR (pir_flag_no = btrim(pir_flag_no) AND length(pir_flag_no) BETWEEN 1 AND 16))
+        CHECK (pir_flag_no IS NULL OR (pir_flag_no = btrim(pir_flag_no) AND length(pir_flag_no) BETWEEN 1 AND 16)),
+    CONSTRAINT chk_flags_existing_unbilled
+        CHECK (NOT is_existing OR (pay_item_id IS NULL AND surveyed_is_assessable = false AND claimed_by_idr_id IS NULL)),
+    CONSTRAINT chk_flags_existing_not_corner_quadrant CHECK (NOT (is_existing AND shape = 'corner_quadrant'))
 );
 
 CREATE INDEX idx_flags_pir ON icid.flags (pir_id) WHERE deleted_at IS NULL;
@@ -1013,6 +1021,8 @@ CREATE UNIQUE INDEX nas_flag_order_live_uq ON icid.non_assessable_areas (flag_id
 ------------------------------------------------------------
 -- FEATURE (a point obstruction or sized feature drawn on a page; soft-deleted; migrations/034)
 -- A 'subtract' feature names the flag its area comes off (flag_id); computed_quantity is its shape's area (sq ft)
+-- A detectable_warning (a DWU) bills to the contractor under its pay item: claimed by the IDR that approves it, as a
+-- flag or a curb segment is (claimed_by_idr_id, constructed_on; migrations/066)
 ------------------------------------------------------------
 CREATE TABLE icid.features (
     feature_id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -1034,6 +1044,8 @@ CREATE TABLE icid.features (
     created_by         UUID NOT NULL REFERENCES icid.users(uuid),
     deleted_at         TIMESTAMPTZ,
     deleted_by         UUID REFERENCES icid.users(uuid) ON DELETE SET NULL,
+    claimed_by_idr_id  UUID REFERENCES icid.idrs(idr_id),
+    constructed_on     DATE,
     CONSTRAINT chk_features_type CHECK (feature_type IN (
         'manhole', 'grate', 'utility_cover', 'hydrant', 'fire_alarm', 'tree_pit', 'meter', 'sign_or_meter',
         'mail_box', 'telephone', 'cellar_door', 'pole', 'detectable_warning', 'other')),
@@ -1043,11 +1055,13 @@ CREATE TABLE icid.features (
     CONSTRAINT chk_features_shape_dimensions CHECK ((shape IS NULL) = (dimensions IS NULL)),
     CONSTRAINT chk_features_sized_impact CHECK (area_impact = 'marker_only' OR shape IS NOT NULL),
     CONSTRAINT chk_features_subtract_flag CHECK (area_impact <> 'subtract' OR flag_id IS NOT NULL),
-    CONSTRAINT chk_features_reported_quantity CHECK (reported_quantity IS NULL OR reported_quantity > 0)
+    CONSTRAINT chk_features_reported_quantity CHECK (reported_quantity IS NULL OR reported_quantity > 0),
+    CONSTRAINT chk_features_claim_consistent CHECK ((claimed_by_idr_id IS NULL) = (constructed_on IS NULL))
 );
 CREATE INDEX features_page_idx ON icid.features (pir_page_id);
 CREATE INDEX features_live_idx ON icid.features (pir_page_id) WHERE deleted_at IS NULL;
 CREATE INDEX features_flag_live_idx ON icid.features (flag_id) WHERE deleted_at IS NULL AND flag_id IS NOT NULL;
+CREATE INDEX idx_features_claimed_by_idr ON icid.features (claimed_by_idr_id) WHERE claimed_by_idr_id IS NOT NULL;
 
 ------------------------------------------------------------
 -- SEGMENT (a curb run drawn on a page; soft-deleted; migrations/034)
@@ -1120,6 +1134,17 @@ CREATE TABLE icid.idr_segment_attributions (
     PRIMARY KEY (idr_id, segment_id)
 );
 CREATE INDEX idx_idr_segment_attributions_segment ON icid.idr_segment_attributions (segment_id);
+
+-- An IDR's overrides of its default detectable warning units (migration 066), as idr_flag_attributions for flags
+CREATE TABLE icid.idr_feature_attributions (
+    idr_id      UUID NOT NULL REFERENCES icid.idrs(idr_id) ON DELETE CASCADE,
+    feature_id  UUID NOT NULL REFERENCES icid.features(feature_id) ON DELETE CASCADE,
+    action      TEXT NOT NULL CHECK (action IN ('exclude', 'include')),
+    set_by      UUID REFERENCES icid.users(uuid) ON DELETE SET NULL,
+    set_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (idr_id, feature_id)
+);
+CREATE INDEX idx_idr_feature_attributions_feature ON icid.idr_feature_attributions (feature_id);
 
 ------------------------------------------------------------
 -- PIR ANNOTATIONS (a page's title block, one row per page; migrations/034). No deleted_at: it stays with its page

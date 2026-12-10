@@ -154,7 +154,7 @@ class SourceLine(BaseModel):
 
 
 class PayItemSources(BaseModel):
-    """A pay item of an IDR and its total, with what each source adds: flags, curb segments, sites and reports (by hand)."""
+    """A pay item of an IDR and its total, with what each source adds: flags, curb segments, DWUs (features), sites and reports (by hand)."""
 
     pay_item_ref: Optional[str] = None
     budget_code: Optional[str] = None
@@ -163,6 +163,7 @@ class PayItemSources(BaseModel):
     total: float
     flags: float
     segments: float
+    features: float = 0
     sites: float
     manual: float
     site_lines: list[SourceLine]

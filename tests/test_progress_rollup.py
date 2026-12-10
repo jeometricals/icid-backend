@@ -72,10 +72,10 @@ class TestStates:
     def test_the_walkthrough_is_all_approved(self):
         result = compute_progress(PAY_ITEMS, WALKTHROUGH)
         sidewalk, concrete = line(result, SIDEWALK), line(result, CONCRETE)
-        assert sidewalk["approved"] == {"quantity": 383.44, "flag_count": 10, "value": 4325.20}
-        assert sidewalk["in_flight"] == sidewalk["unclaimed"] == {"quantity": 0.0, "flag_count": 0, "value": 0.0}
+        assert sidewalk["approved"] == {"quantity": 383.44, "value": 4325.20}
+        assert sidewalk["in_flight"] == sidewalk["unclaimed"] == {"quantity": 0.0, "value": 0.0}
         assert sidewalk["live_total"] == sidewalk["approved"]
-        assert concrete["approved"] == {"quantity": 3.01, "flag_count": 5, "value": 424.89}
+        assert concrete["approved"] == {"quantity": 3.01, "value": 424.89}
         assert result["overall"] == {"approved_value": 4750.09, "live_total_value": 4750.09, "approved_pct": 100.0}
 
     def test_each_state_goes_in_its_own_column_and_the_total_adds_them(self):
@@ -83,9 +83,8 @@ class TestStates:
                 row(ELM_ST, SIDEWALK, "unclaimed", 1, "25")]
         sidewalk = line(compute_progress(PAY_ITEMS, rows), SIDEWALK)
         assert sidewalk["approved"]["quantity"] == 100.0
-        assert sidewalk["in_flight"] == {"quantity": 50.5, "flag_count": 3, "value": 569.64}
-        assert sidewalk["unclaimed"]["flag_count"] == 1
-        assert sidewalk["live_total"] == {"quantity": 175.5, "flag_count": 6, "value": 1979.64}
+        assert sidewalk["in_flight"] == {"quantity": 50.5, "value": 569.64}
+        assert sidewalk["live_total"] == {"quantity": 175.5, "value": 1979.64}
         assert sidewalk["approved_pct"] == 57.0
 
     def test_quantities_are_not_rounded(self):
@@ -104,7 +103,7 @@ class TestStates:
         result = compute_progress(PAY_ITEMS, WALKTHROUGH, include_empty=True)
         assert [item["item_no"] for item in result["pay_items"]] == ["4.13 AAS", "73.21AC", "9.01"]
         sign = line(result, SIGN)
-        assert sign["live_total"] == {"quantity": 0.0, "flag_count": 0, "value": 0.0}
+        assert sign["live_total"] == {"quantity": 0.0, "value": 0.0}
         assert sign["approved_pct"] is None
 
     def test_include_empty_leaves_the_overall_as_it_is(self):
@@ -119,7 +118,7 @@ class TestStates:
             {"property_id": MAIN_ST, "display_address": "350 Main St", "flag_count": 2},
             {"property_id": OAK_ST, "display_address": "7 Oak St", "flag_count": 1},
         ]
-        assert line(result, SIDEWALK)["live_total"]["flag_count"] == 10
+        assert line(result, SIDEWALK)["live_total"]["quantity"] == 383.44
 
 
 class TestOverall:
@@ -155,7 +154,7 @@ class TestTaskOrder:
     def test_include_empty_lists_every_pay_item_for_each_property(self):
         result = compute_progress(PAY_ITEMS, WALKTHROUGH, [bundled(MAIN_ST), bundled(OAK_ST)], include_empty=True)
         assert [len(entry["pay_items"]) for entry in result["properties"]] == [3, 3]
-        assert line(result["properties"][0], CONCRETE)["live_total"]["flag_count"] == 0
+        assert line(result["properties"][0], CONCRETE)["live_total"]["quantity"] == 0.0
 
     def test_a_property_with_no_flags_lists_no_pay_items(self):
         result = compute_progress(PAY_ITEMS, WALKTHROUGH, [bundled(OAK_ST)])

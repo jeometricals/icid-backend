@@ -17,7 +17,7 @@ WRITTEN_COLUMNS = (
     "bottom_landing_cross_slope_pct", "bottom_landing_length_in", "bottom_landing_width_in",
     "left_ramp_running_slope_pct", "left_ramp_cross_slope_pct", "left_ramp_length_in", "left_ramp_width_in",
     "right_ramp_running_slope_pct", "right_ramp_cross_slope_pct", "right_ramp_length_in", "right_ramp_width_in",
-    "cut_through_length_in", "min_clearance_between_dws_in",
+    "cut_through_length_in", "min_clearance_between_dws_in", "dw_width_ft",
 )
 # A ramp's attributes (a), with its property's ramp type (p)
 _ATTRIBUTE_COLUMNS = "a.*, p.ramp_type::text AS ramp_type"

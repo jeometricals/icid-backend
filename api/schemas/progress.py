@@ -6,12 +6,11 @@ from pydantic import BaseModel
 
 class ProgressBucket(BaseModel):
     """
-    What a pay item's flags in one state come to: their quantity in its unit (unrounded), how many there are, and
-    their value at its unit price (2 decimal places).
+    What a pay item's flags in one state come to: their quantity in its unit (unrounded) and their value at its unit
+    price (2 decimal places).
     """
 
     quantity: float
-    flag_count: int
     value: float
 
 

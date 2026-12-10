@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal, Optional
 from uuid import UUID
@@ -14,6 +14,21 @@ FeatureType = Literal[
 AreaImpact = Literal["marker_only", "subtract", "sits_on_top"]
 FeatureShape = Literal["rectangle", "trapezoid", "triangle", "polygon", "arc", "circle"]
 MAX_LABEL_LENGTH = 200
+# A detectable warning unit (DWU, pilot sweep #3 D'): the feature type that bills to the contractor, and the size its
+# template places, width x depth in feet (the inspector then resizes it)
+DWU_TYPE = "detectable_warning"
+DWU_DEFAULT_DIMENSIONS = {"L": 2.0, "W": 4.0}
+DWU_DIMENSION_DECIMALS = 2
+
+
+def _decimals(value: Any) -> int:
+    """
+    Count a number's decimal places as written (trailing zeros not counted).
+    Takes the number.
+    Returns how many places it has, 0 for a whole number.
+    """
+    exponent = Decimal(str(value)).normalize().as_tuple().exponent
+    return max(-exponent, 0) if isinstance(exponent, int) else 0
 
 
 class FeatureCreate(BaseModel):
@@ -21,7 +36,8 @@ class FeatureCreate(BaseModel):
     A point obstruction or sized feature being drawn on a page, and the whole record a PATCH is checked as once
     merged over the stored feature. sketch_x / sketch_y / rotation are its place on the page, in native pixels. A
     shape and its dimensions come together, checked as a flag's are (a circle takes {r}); a feature that subtracts or
-    sits on top needs a shape, and one that subtracts names the flag its area comes off (flag_id).
+    sits on top needs a shape, and one that subtracts names the flag its area comes off (flag_id). A detectable warning
+    drawn as a rectangle (a DWU from its template) takes its width and depth (L and W, feet) to 2 decimal places.
     """
 
     feature_type: FeatureType
@@ -51,6 +67,9 @@ class FeatureCreate(BaseModel):
             raise ValueError(f"a feature that is '{self.area_impact}' needs a shape")
         if self.area_impact == "subtract" and self.flag_id is None:
             raise ValueError("a feature that subtracts names its flag (flag_id)")
+        if self.feature_type == DWU_TYPE and self.shape == "rectangle" and any(
+                _decimals(self.dimensions[side]) > DWU_DIMENSION_DECIMALS for side in ("L", "W")):
+            raise ValueError(f"a detectable warning's width and depth take at most {DWU_DIMENSION_DECIMALS} decimal places")
         if self.label is not None:
             self.label = self.label.strip() or None
         return self
@@ -77,7 +96,7 @@ class FeatureUpdate(BaseModel):
 
 
 class FeatureOut(BaseModel):
-    """A feature: a row of icid.features, with its page's PIR, property and project. computed_quantity is its shape's area (None without one); quantity is what counts (the override, or else the area)."""
+    """A feature: a row of icid.features, with its page's PIR, property and project. computed_quantity is its shape's area (None without one); quantity is what counts (the override, or else the area). A DWU claimed by an approved IDR carries it (claimed_by_idr_id, constructed_on)."""
 
     feature_id: UUID
     pir_page_id: UUID
@@ -102,6 +121,8 @@ class FeatureOut(BaseModel):
     created_by: UUID
     deleted_at: Optional[datetime] = None
     deleted_by: Optional[UUID] = None
+    claimed_by_idr_id: Optional[UUID] = None
+    constructed_on: Optional[date] = None
 
 
 class FeatureResponse(BaseModel):

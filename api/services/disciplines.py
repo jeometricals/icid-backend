@@ -5,7 +5,8 @@ A quantity row keeps the type of the report its pay item is on; its disciplines 
 quantities reader resolves a discipline filter to report types the other way round, and the archive filter lists the
 disciplines an IDR has. Concrete Truck & Mix Info, Concrete Cylinder Data and Daily Site Patrol carry no pay items, so
 they never tag a quantity; they are here for the lists. PIR_FLAGS is no report's type: it tags the quantity rows an IDR's flags give
-(migration 037), which are sidewalk work, so it maps a quantity row's type, never a report's.
+(migration 037), which are sidewalk work, so it maps a quantity row's type, never a report's; PIR_FEATURES likewise tags the
+rows an IDR's detectable warning units give (migration 066).
 """
 
 from api.schemas.idr_report import ReportType
@@ -18,8 +19,10 @@ REPORT_TYPE_TO_DISCIPLINES: dict[str, tuple[str, ...]] = {
     ReportType.CONC_CYL.value: ("Concrete (testing)",),
     ReportType.DSP.value: ("Daily Site Patrol",),
 }
-# A quantity row's types: its report's, or PIR_FLAGS for a row an IDR's flags gave
-QUANTITY_TYPE_TO_DISCIPLINES: dict[str, tuple[str, ...]] = {**REPORT_TYPE_TO_DISCIPLINES, "PIR_FLAGS": ("Sidewalk",)}
+# A quantity row's types: its report's, or PIR_FLAGS (PIR_FEATURES) for a row an IDR's flags (DWUs) gave
+QUANTITY_TYPE_TO_DISCIPLINES: dict[str, tuple[str, ...]] = {
+    **REPORT_TYPE_TO_DISCIPLINES, "PIR_FLAGS": ("Sidewalk",), "PIR_FEATURES": ("Sidewalk",),
+}
 
 
 def disciplines_for_report_type(report_type: str) -> tuple[str, ...]:

@@ -127,6 +127,24 @@ class TestUndelete:
         assert body["data"]["idr_number"] == "005" and "status_on_record" not in body["data"]
         assert len(writes(seen)) == 1
 
+    def test_a_dwu_another_idr_claimed_since_is_409_and_nothing_changes(self, admin_client):
+        taken = {"feature_id": UUID(int=7), "claimed_by_idr_id": UUID(OTHER_IDR_ID), "claimed_by_idr_number": "IDR-009"}
+        released = [{"status_before": "approved", "released": [], "taken": []}]
+        with patch("api.queries.idr_flags.run_query", return_value=released),                 patch("api.queries.idr_features.run_query", return_value=[{"released": [UUID(int=7)], "taken": [taken]}]),                 backend() as seen:
+            response = admin_client.post(UNDELETE)
+        assert response.status_code == 409
+        assert response.json() == {"detail": "1 DWU this IDR claimed is now claimed by IDR IDR-009; unlock that IDR first",
+                                   "existing_idr_id": OTHER_IDR_ID}
+        assert writes(seen) == []
+
+    def test_an_undelete_claims_back_its_dwus_in_the_statement(self, admin_client):
+        with backend() as seen:
+            response = admin_client.post(UNDELETE)
+        assert response.status_code == 200
+        one_line = flat(writes(seen)[0][0])
+        assert "claimed_features AS ( UPDATE icid.features ft" in one_line
+        assert "'released_feature_ids'" in one_line and "'from_features'" in one_line
+
     def test_the_status_is_read_off_the_deletes_own_audit_row_in_one_statement(self, admin_client):
         with backend() as seen:
             admin_client.post(UNDELETE)
