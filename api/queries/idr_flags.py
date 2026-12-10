@@ -54,7 +54,9 @@ _FROM = f"""
         LEFT JOIN icid.contract_items ci ON ci.contract_item_id = f.pay_item_id
         LEFT JOIN icid.idrs claimer ON claimer.idr_id = f.claimed_by_idr_id{QUANTITY_LATERALS}"""
 # A flag drawn now: it, its page, its PIR and its property are live
-_LIVE = "f.deleted_at IS NULL AND pg.deleted_at IS NULL AND pir.deleted_at IS NULL AND p.deleted_at IS NULL"
+# (and counts: an existing flag, sidewalk that stays, is never attributed, in flight or claimed; pilot sweep #3)
+_LIVE = ("f.deleted_at IS NULL AND pg.deleted_at IS NULL AND pir.deleted_at IS NULL AND p.deleted_at IS NULL"
+         " AND NOT f.is_existing")
 # Which of an IDR's project's flags it lists: before approval, the live ones on the sites its reports imported
 # (icid.idr_report_sites, Slice U) or included; once approved, those it claimed (whatever has happened to them since)
 _IN_SCOPE = f"({_LIVE} AND (rs.property_id IS NOT NULL OR a.action = 'include'))"
@@ -204,21 +206,24 @@ def released_claims(idr_id: UUID) -> Optional[dict[str, Any]]:
 _RELEASED_IDS = "SELECT jsonb_array_elements_text(COALESCE({note}, '{{}}')::jsonb -> 'released_flag_ids')::uuid"
 
 
-def released_note(flag_ids: list[UUID], segment_ids: Optional[list[UUID]] = None) -> str:
+def released_note(flag_ids: list[UUID], segment_ids: Optional[list[UUID]] = None,
+                  feature_ids: Optional[list[UUID]] = None) -> str:
     """
-    Write the admin_delete audit note that records which flags and curb segments a delete released, for an un-delete to claim again.
-    Takes the flags' uuids and the segments' (none when None).
-    Returns the note, as JSON text: {"released_flag_ids": [...]}, with "released_segment_ids" when there are any.
+    Write the admin_delete audit note that records which flags, curb segments and DWUs a delete released, for an un-delete to claim again.
+    Takes the flags' uuids, the segments' and the DWUs' (none when None).
+    Returns the note, as JSON text: {"released_flag_ids": [...]}, with "released_segment_ids" and "released_feature_ids" when there are any.
     """
     note: dict[str, list[str]] = {"released_flag_ids": [str(flag_id) for flag_id in flag_ids]}
     if segment_ids:
         note["released_segment_ids"] = [str(segment_id) for segment_id in segment_ids]
+    if feature_ids:
+        note["released_feature_ids"] = [str(feature_id) for feature_id in feature_ids]
     return json.dumps(note)
 
 
 def claim_flags_cte(idrs: str, flag_ids: Optional[str] = None) -> str:
     """
-    Write the CTE that claims flags for the IDR a statement approves: each still unclaimed is marked constructed, on the IDR's report_date. A flag another IDR claimed meanwhile is left alone, so one flag is only ever claimed once.
+    Write the CTE that claims flags for the IDR a statement approves: each still unclaimed is marked constructed, on the IDR's report_date. A flag another IDR claimed meanwhile is left alone, so one flag is only ever claimed once, and so is one marked existing meanwhile (pilot sweep #3).
     Takes the name of a CTE defined earlier in the statement holding the IDR (idr_id, report_date; written here, never from a request), and the SQL that lists the flags' uuids (written here too; None takes them as one uuid[] parameter).
     Returns the CTE (claimed_flags, the uuids it claimed), to append to the statement's WITH list.
     """
@@ -228,7 +233,7 @@ def claim_flags_cte(idrs: str, flag_ids: Optional[str] = None) -> str:
             UPDATE icid.flags f
             SET claimed_by_idr_id = i.idr_id, is_constructed = true, constructed_on = i.report_date
             FROM {idrs} i
-            WHERE f.id IN ({ids}) AND f.claimed_by_idr_id IS NULL
+            WHERE f.id IN ({ids}) AND f.claimed_by_idr_id IS NULL AND NOT f.is_existing
             RETURNING f.id
         )"""
 

@@ -125,11 +125,13 @@ def include_idr_flag(flag_id: UUID, idr: dict = Depends(attribution_editor),
     """
     Put a flag back into an IDR: one on the sites its reports imported loses its exclusion; one from elsewhere in its project is included by an override. Including one already in changes nothing.
     Takes the flag uuid as a path parameter, the IDR (loaded and checked by attribution_editor) and the signed-in user.
-    Returns the IDR's flags (IdrFlagsResponse); raises 403, 404 and 409 as attribution_editor does, 404 (no such flag in its project), 400 (a deleted flag, or one on a deleted page, PIR or property) and 409 (another IDR claimed it).
+    Returns the IDR's flags (IdrFlagsResponse); raises 403, 404 and 409 as attribution_editor does, 404 (no such flag in its project), 400 (a deleted flag, or one on a deleted page, PIR or property) and 409 (another IDR claimed it, or an existing flag: pilot sweep #3).
     """
     flag = _project_flag(idr, flag_id)
     if any(flag[key] is not None for key in ("deleted_at", "page_deleted_at", "pir_deleted_at", "property_deleted_at")):
         raise HTTPException(status_code=400, detail="Flag is deleted")
+    if flag["is_existing"]:
+        raise HTTPException(status_code=409, detail="An existing flag is never billed: it can't be included")
     if _in_default_scope(idr, flag_id):
         done = clear_attribution(idr["idr_id"], flag_id)
     else:

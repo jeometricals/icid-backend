@@ -59,12 +59,12 @@ def overridden_sql(idr: str, property_id: str, contract_item_id: str) -> str:
                   AND osp.contract_item_id = {contract_item_id})"""
 
 
-def drawings_sql(property_id: str, contract_item_id: str, flag_ids: str, segment_ids: str) -> str:
+def drawings_sql(property_id: str, contract_item_id: str, flag_ids: str, segment_ids: str, feature_ids: str) -> str:
     """
-    Write the condition that some of the given flags or curb segments are on a property and mapped to a pay item: whether
-    an override has drawings of its own to replace (an approval's claimed ones, or an approved IDR's).
+    Write the condition that some of the given flags, curb segments or DWUs are on a property and mapped to a pay item:
+    whether an override has drawings of its own to replace (an approval's claimed ones, or an approved IDR's).
     Takes SQL expressions (written here): the property's and the contract item's uuids, and the SELECTs listing the flags'
-    (id) and the segments' (segment_id) uuids.
+    (id), the segments' (segment_id) and the DWUs' (feature_id) uuids.
     Returns the condition; no parameters.
     """
     return f"""(EXISTS (
@@ -75,7 +75,13 @@ def drawings_sql(property_id: str, contract_item_id: str, flag_ids: str, segment
                 JOIN icid.pir_pages dpg ON dpg.pir_page_id = ds.pir_page_id
                 JOIN icid.pirs dspir ON dspir.id = dpg.pir_id
                 WHERE ds.segment_id IN ({segment_ids}) AND dspir.property_id = {property_id}
-                  AND ds.pay_item_id = {contract_item_id}))"""
+                  AND ds.pay_item_id = {contract_item_id})
+             OR EXISTS (
+                SELECT 1 FROM icid.features dft
+                JOIN icid.pir_pages dfpg ON dfpg.pir_page_id = dft.pir_page_id
+                JOIN icid.pirs dfpir ON dfpir.id = dfpg.pir_id
+                WHERE dft.feature_id IN ({feature_ids}) AND dfpir.property_id = {property_id}
+                  AND dft.pay_item_id = {contract_item_id}))"""
 
 
 # An override's audit row, from a CTE (sp) holding the site pay item: written only when it is an override and words are
@@ -214,7 +220,8 @@ def latest_override_audit(idr_id: UUID, site_id: UUID) -> Optional[list[dict[str
 # reading sp (the site pay item), rs (its site) and i, with no parameters.
 OVERRIDE_DROPPED_SQL = "(sp.overrides_auto AND i.status = 'approved' AND NOT " + drawings_sql(
     "rs.property_id", "sp.contract_item_id", "SELECT id FROM icid.flags WHERE claimed_by_idr_id = i.idr_id",
-    "SELECT segment_id FROM icid.segments WHERE claimed_by_idr_id = i.idr_id") + ")"
+    "SELECT segment_id FROM icid.segments WHERE claimed_by_idr_id = i.idr_id",
+    "SELECT feature_id FROM icid.features WHERE claimed_by_idr_id = i.idr_id") + ")"
 
 
 def idr_site_pay_items(idr_id: UUID) -> Optional[list[dict[str, Any]]]:
@@ -242,7 +249,8 @@ def idr_site_pay_items(idr_id: UUID) -> Optional[list[dict[str, Any]]]:
 
 
 def insert_site_quantities_cte(idrs: str, claimed_flags: str = "claimed_flags",
-                               claimed_segments: str = "claimed_segments") -> str:
+                               claimed_segments: str = "claimed_segments",
+                               claimed_features: str = "claimed_features") -> str:
     """
     Write the CTE that inserts an IDR's from_sites quantity rows: the pay items entered on its sites, summed per report
     and pay item, each row taking its report's type, its contract item's number, budget code and description, and its
@@ -250,11 +258,11 @@ def insert_site_quantities_cte(idrs: str, claimed_flags: str = "claimed_flags",
     curb segments (drawings_sql); else it is dropped (dropped_overrides_cte).
     Takes the names of CTEs defined earlier in the statement (written here, never from a request): the one holding the
     IDR (idr_id, project_id, report_date, reporter_uuid; when it holds none, nothing is inserted), and those listing the
-    flags (id) and segments (segment_id) it claims.
+    flags (id), segments (segment_id) and DWUs (feature_id) it claims.
     Returns the CTE (site_quantities), to append to the statement's WITH list; no parameters.
     """
     own = drawings_sql("rs.property_id", "sp.contract_item_id", f"SELECT id FROM {claimed_flags}",
-                       f"SELECT segment_id FROM {claimed_segments}")
+                       f"SELECT segment_id FROM {claimed_segments}", f"SELECT feature_id FROM {claimed_features}")
     return f"""
         site_quantities AS (
             INSERT INTO icid.quantities (
@@ -275,18 +283,20 @@ def insert_site_quantities_cte(idrs: str, claimed_flags: str = "claimed_flags",
 
 
 def dropped_overrides_cte(idrs: str, actor: str, claimed_flags: str = "claimed_flags",
-                          claimed_segments: str = "claimed_segments") -> str:
+                          claimed_segments: str = "claimed_segments",
+                          claimed_features: str = "claimed_features") -> str:
     """
     Write the CTE that logs the overrides an approval drops: those of the IDR's sites whose flags and curb segments it
     claims none of, each an audit row (site_override_dropped) saying "override dropped at approval (185 SF, flags
     already claimed by IDR-002)" ("curb segments" for an LF pay item; "no flags or curb segments left" when no other IDR
     holds them).
     Takes the names of CTEs defined earlier in the statement (written here, never from a request): the one holding the
-    IDR (idr_id, status), and those listing the flags and segments it claims; and the SQL expression of the actor's uuid.
+    IDR (idr_id, status), and those listing the flags, segments and DWUs it claims; and the SQL expression of the actor's
+    uuid. A DWU another IDR holds counts as flags do, in the words.
     Returns the CTE (dropped_overrides, the audit rows' ids), to append to the statement's WITH list; no parameters.
     """
     own = drawings_sql("rs.property_id", "sp.contract_item_id", f"SELECT id FROM {claimed_flags}",
-                       f"SELECT segment_id FROM {claimed_segments}")
+                       f"SELECT segment_id FROM {claimed_segments}", f"SELECT feature_id FROM {claimed_features}")
     return f"""
         dropped_overrides AS (
             INSERT INTO icid.idr_audit (idr_id, actor_uuid, action, from_status, to_status, note)
@@ -317,6 +327,13 @@ def dropped_overrides_cte(idrs: str, actor: str, claimed_flags: str = "claimed_f
                     JOIN icid.pirs hsp ON hsp.id = hpg.pir_id
                     WHERE hsp.property_id = rs.property_id AND s.pay_item_id = sp.contract_item_id
                       AND s.claimed_by_idr_id IS NOT NULL AND s.claimed_by_idr_id <> i.idr_id
+                    UNION
+                    SELECT ft.claimed_by_idr_id
+                    FROM icid.features ft
+                    JOIN icid.pir_pages hfpg ON hfpg.pir_page_id = ft.pir_page_id
+                    JOIN icid.pirs hfp ON hfp.id = hfpg.pir_id
+                    WHERE hfp.property_id = rs.property_id AND ft.pay_item_id = sp.contract_item_id
+                      AND ft.claimed_by_idr_id IS NOT NULL AND ft.claimed_by_idr_id <> i.idr_id
                 ) h
                 JOIN icid.idrs c ON c.idr_id = h.holder
             ) holders ON true

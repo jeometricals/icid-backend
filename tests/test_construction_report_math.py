@@ -27,6 +27,7 @@ from api.services.construction_report import (
     ir_line,
     label_fits,
     SIGNATURE_MAX_WIDTH,
+    key_entries,
     material_label,
     property_class,
     reason_text,
@@ -225,6 +226,15 @@ class TestSketchItems:
             sketch_items([sketch_flag(scale=None)], NO_DRAWINGS)
         assert str(raised.value) == NO_SCALE_MESSAGE
 
+    def test_existing_flags_are_drawn_last_and_never_fitted(self):
+        # Pilot sweep #3: context only, so a far one can't shrink the sheet
+        far = {"pir_page_id": PAGE, "shape": "rectangle", "dimensions": {"L": 5, "W": 5}, "sketch_x": 50000,
+               "sketch_y": 100, "rotation": 0}
+        items = sketch_items([sketch_flag()], {**NO_DRAWINGS, "existing_flags": [far]})
+        assert [item.kind for item in items] == ["flag", "existing"]
+        assert fit_to_pane(items, (36.0, 98.0, 720.0, 288.0)).points_per_foot == \
+            fit_to_pane(items[:1], (36.0, 98.0, 720.0, 288.0)).points_per_foot
+
     def test_features_and_segments_join_the_flags(self):
         drawings = {"features": [{"feature_type": "hydrant", "sketch_x": 150, "sketch_y": 100, "rotation": 0}],
                     "segments": [{"segment_type": "curb_concrete", "points": [{"x": 0, "y": 200}, {"x": 300, "y": 200}]}]}
@@ -385,6 +395,27 @@ class TestMaterials:
         flag = SketchItem("flag", [(0, 0), (5, 0), (5, 5), (0, 5)],
                           {**piece(1, assessable=False), "surveyed_non_assessable_reason": "driveway"})
         assert material(flag) == "driveway" and material_label(flag) == "5.00' DW"
+
+    def test_a_corner_quadrant_is_unfilled_labelled_corner_qd_and_not_crossed(self):
+        # Pilot sweep #3 (A6): no thickness hatch
+        quadrant = {**piece(1, assessable=False), "shape": "corner_quadrant",
+                    "surveyed_non_assessable_reason": "corner_quadrant"}
+        item = SketchItem("flag", [], quadrant)
+        assert material(item) == "corner_quadrant" and material_label(item) == "Corner Qd"
+
+    def test_an_existing_flag_is_grey_and_labelled_existing(self):
+        item = SketchItem("existing", [(0, 0), (5, 0), (5, 5), (0, 5)], {"shape": "rectangle"})
+        assert material(item) == "existing" and material_label(item) == "Existing"
+
+    def test_the_key_adds_their_entries_only_when_the_sheet_has_one(self):
+        plain = [SketchItem("flag", [], piece(1)), SketchItem("flag", [], piece(2, assessable=False))]
+        base = key_entries(plain)
+        assert [kind for kind, _ in base][-2:] == ["non_assessable_flag", "north"]
+        quadrant = SketchItem("flag", [], {**piece(3, assessable=False), "shape": "corner_quadrant"})
+        existing = SketchItem("existing", [], {"shape": "rectangle"})
+        assert key_entries(plain + [quadrant, existing])[len(base):] == (
+            ("corner_quadrant", "Corner Quadrant (Non-Assessable)"), ("existing", "Existing"))
+        assert key_entries(plain + [existing])[len(base):] == (("existing", "Existing"),)
 
     def test_a_label_prints_only_where_it_fits(self):
         assert label_fits('4" Conc.', [(0, 0), (80, 0), (80, 30), (0, 30)])

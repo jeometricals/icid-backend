@@ -126,9 +126,9 @@ def list_report_flags(property_id: UUID, idr_id: UUID) -> Optional[list[dict[str
 
 def list_page_drawings(page_ids: list[UUID]) -> Optional[dict[str, Any]]:
     """
-    Fetch the live features and segments on some PIR pages, and their sidewalk strips (Slice Y2), for the report's sketch.
+    Fetch the live features and segments on some PIR pages, their sidewalk strips (Slice Y2) and their live existing flags (pilot sweep #3: drawn for context), for the report's sketch.
     Takes the pages' ids.
-    Returns {features: [{pir_page_id, feature_type, area_impact, sketch_x, sketch_y, rotation, shape, dimensions, label}], segments: [{pir_page_id, segment_type, points}], strips: [{pir_page_id, points}]}, each in drawing order; None on failure.
+    Returns {features: [{pir_page_id, feature_type, area_impact, sketch_x, sketch_y, rotation, shape, dimensions, label}], segments: [{pir_page_id, segment_type, points}], strips: [{pir_page_id, points}], existing_flags: [{pir_page_id, shape, dimensions, sketch_x, sketch_y, rotation}]}, each in drawing order; None on failure.
     """
     sql = """
         SELECT
@@ -152,9 +152,17 @@ def list_page_drawings(page_ids: list[UUID]) -> Optional[dict[str, Any]]:
                 SELECT jsonb_agg(jsonb_build_object('pir_page_id', a.pir_page_id, 'points', a.sidewalk_strip_points))
                 FROM icid.pir_annotations a
                 WHERE a.pir_page_id = ANY(%s::uuid[]) AND a.sidewalk_strip_points IS NOT NULL
-            ), '[]'::jsonb) AS strips;
+            ), '[]'::jsonb) AS strips,
+            COALESCE((
+                SELECT jsonb_agg(jsonb_build_object('pir_page_id', f.pir_page_id, 'shape', f.shape,
+                                                    'dimensions', f.dimensions, 'sketch_x', f.sketch_x,
+                                                    'sketch_y', f.sketch_y, 'rotation', f.rotation)
+                                 ORDER BY f.display_order, f.created_at)
+                FROM icid.flags f
+                WHERE f.pir_page_id = ANY(%s::uuid[]) AND f.deleted_at IS NULL AND f.is_existing
+            ), '[]'::jsonb) AS existing_flags;
     """
-    rows = run_query(sql, (page_ids, page_ids, page_ids))
+    rows = run_query(sql, (page_ids, page_ids, page_ids, page_ids))
     return rows[0] if rows else None
 
 

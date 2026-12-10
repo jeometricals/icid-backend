@@ -26,6 +26,7 @@ from api.schemas.match_line import MatchLineCreate
 from api.schemas.segment import SegmentCreate
 from api.services.area_containment import TOLERANCE_SF, area_outside_flag
 from api.services.flag_area import compute_area
+from api.services.flag_pay_items import takes_default_pay_item
 from api.services.pay_item_units import FLAG_UNITS
 
 PAY_ITEM_ELSEWHERE = "pay item is not one of the project's"
@@ -164,8 +165,9 @@ class _Importer:
             if flag is None:
                 self.drop("flag", entry.page_number, index, reason)
                 continue
-            if not flag.surveyed_is_assessable and "pay_item_id" not in flag.model_fields_set:
-                # A non-assessable flag the file gives no pay item takes its thickness's (pilot sweep #2)
+            if takes_default_pay_item(flag, "pay_item_id" in flag.model_fields_set):
+                # A non-assessable flag the file gives no pay item takes its thickness's (pilot sweep #2), and a corner
+                # quadrant without one (pilot sweep #3)
                 flag = flag.model_copy(update={"pay_item_id": self.default_pay_items.get(flag.surveyed_thickness)})
             if not self.pay_item_ok(flag.pay_item_id):
                 self.drop("flag", entry.page_number, index, PAY_ITEM_ELSEWHERE)

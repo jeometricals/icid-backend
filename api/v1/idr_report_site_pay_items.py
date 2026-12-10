@@ -28,6 +28,7 @@ from api.schemas.idr_report_site_pay_item import (
 )
 from api.services.auth import current_user, demo_idr_fence
 from api.services.idr_flags import IdrFlagError
+from api.services.idr_features import IdrFeatureError
 from api.services.idr_segments import IdrSegmentError
 from api.services.pay_item_sources import override_text, pay_item_sources, site_auto_amount
 from api.v1.idr_flags import attribution_editor, load_idr
@@ -39,20 +40,20 @@ router = APIRouter(prefix="/v1/idrs", tags=["IDR site pay items"], dependencies=
 
 PAY_ITEM_NOT_FOUND = "Pay item not found on this site"
 NOT_ON_PROJECT = "That pay item isn't one of this IDR's project"
-NOTHING_TO_OVERRIDE = "No flags or curb segments on this site fill that pay item: enter it as a pay item instead"
+NOTHING_TO_OVERRIDE = "No flags, curb segments or DWUs on this site fill that pay item: enter it as a pay item instead"
 OVERRIDE_TAKEN = "This site already overrides that pay item: change that override instead"
 ABOVE_ZERO = "quantity must be above 0 (only an override can be 0)"
 
 
 def _auto(idr: dict[str, Any], site: dict[str, Any], contract_item_id: UUID) -> Any:
     """
-    Read what a site's flags and curb segments come to for a pay item, for an override's audit words.
+    Read what a site's flags, curb segments and DWUs come to for a pay item, for an override's audit words.
     Takes the IDR, the site and the contract item's uuid.
     Returns (amount, unit) or None (see site_auto_amount); raises 500 when the drawings can't be read.
     """
     try:
         return site_auto_amount(idr, site["property_id"], contract_item_id)
-    except (IdrFlagError, IdrSegmentError) as exc:
+    except (IdrFlagError, IdrSegmentError, IdrFeatureError) as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
@@ -202,7 +203,7 @@ def get_pay_item_sources(
         raise HTTPException(status_code=500, detail="Failed to read the IDR's pay items")
     try:
         data = pay_item_sources(idr, reports, site_items, report_id)
-    except (IdrFlagError, IdrSegmentError) as exc:
+    except (IdrFlagError, IdrSegmentError, IdrFeatureError) as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
     return PayItemSourcesResponse(status="success", message="Pay item sources retrieved",
                                   data=PayItemSourcesData.model_validate(data))

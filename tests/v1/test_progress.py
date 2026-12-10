@@ -107,8 +107,17 @@ class TestStatements:
         with patch(PROGRESS, return_value=[]) as run:
             assert list_flag_progress(PROJECT_ID, [MAIN_ST]) == []
         sql, params = run.call_args.args
-        assert params == (PROJECT_ID, PROJECT_ID, PROJECT_ID, [MAIN_ST], [MAIN_ST], PROJECT_ID, [MAIN_ST], [MAIN_ST])
+        assert params == (PROJECT_ID, PROJECT_ID, PROJECT_ID, [MAIN_ST], [MAIN_ST], PROJECT_ID, [MAIN_ST], [MAIN_ST],
+                          PROJECT_ID, PROJECT_ID, [MAIN_ST], [MAIN_ST])
         assert "p.id = ANY(%s::uuid[])" in sql
+
+    def test_detectable_warning_units_are_summed_beside_flags_and_segments(self):
+        with patch(PROGRESS, return_value=[]) as run:
+            list_flag_progress(PROJECT_ID, None)
+        one_line = " ".join(run.call_args.args[0].split())
+        assert "FROM icid.features ft" in one_line and "ft.feature_type = 'detectable_warning'" in one_line
+        assert "= 'SF' THEN COALESCE(ft.reported_quantity, ft.computed_quantity) END" in one_line
+        assert "WHEN ft.claimed_by_idr_id IS NOT NULL THEN 'approved'" in one_line
 
     def test_in_flight_is_any_open_idr_of_the_project_with_the_flag_attributed(self):
         with patch(PROGRESS, return_value=[]) as run:
@@ -124,6 +133,7 @@ class TestStatements:
             list_flag_progress(PROJECT_ID, None)
         sql = " ".join(run.call_args.args[0].split())
         assert "AND (f.claimed_by_idr_id IS NOT NULL OR f.deleted_at IS NULL" in sql
+        assert "AND NOT f.is_existing" in sql  # pilot sweep #3: an existing flag is in no state, unmapped included
         assert "WHERE s.amount IS NOT NULL OR s.live" in sql
 
     def test_the_pay_items_are_those_in_a_unit_a_flag_measures(self):
@@ -146,10 +156,10 @@ class TestProjectRollup:
         assert response.status_code == 200
         data = response.json()["data"]
         assert data["scope"] == {"project_id": PROJECT_ID, "task_order_id": None, "property_id": None}
-        assert line(data, "4.13 AAS")["approved"] == {"quantity": 383.44, "flag_count": 10, "value": 4325.2}
+        assert line(data, "4.13 AAS")["approved"] == {"quantity": 383.44, "value": 4325.2}
         assert line(data, "73.21AC")["approved"]["quantity"] == 3.01
         assert line(data, "73.21AC")["unit"] == "CY"
-        assert line(data, "4.13 AAS")["in_flight"]["flag_count"] == line(data, "4.13 AAS")["unclaimed"]["flag_count"] == 0
+        assert line(data, "4.13 AAS")["in_flight"]["quantity"] == line(data, "4.13 AAS")["unclaimed"]["quantity"] == 0
         assert data["overall"]["approved_pct"] == 100.0
         assert data["unmapped_flag_count"] == 0 and data["unmapped_by_property"] == []
         assert "properties" not in data
@@ -160,8 +170,8 @@ class TestProjectRollup:
         with patch(PROJECTS, return_value=[PROJECT_ROW]), patch(CONTRACT_ITEMS, return_value=PAY_ITEMS), \
                 patch(PROGRESS, return_value=rows):
             data = admin_client.get(URL).json()["data"]
-        assert line(data, "4.13 AAS")["approved"]["flag_count"] == 0
-        assert line(data, "4.13 AAS")["unclaimed"]["flag_count"] == 10
+        assert line(data, "4.13 AAS")["approved"]["quantity"] == 0
+        assert line(data, "4.13 AAS")["unclaimed"]["quantity"] == 383.44
         assert data["overall"]["approved_pct"] == 0.0
 
     def test_unmapped_flags_are_listed_by_property(self, admin_client):
@@ -172,7 +182,7 @@ class TestProjectRollup:
         assert data["unmapped_flag_count"] == 1
         assert data["unmapped_by_property"] == [
             {"property_id": str(MAIN_ST), "display_address": "138-22 227 Street", "flag_count": 1}]
-        assert line(data, "4.13 AAS")["approved"]["flag_count"] == 9
+        assert line(data, "4.13 AAS")["approved"]["quantity"] == 350
 
     def test_nothing_surveyed_has_a_null_percent(self, admin_client):
         with patch(PROJECTS, return_value=[PROJECT_ROW]), patch(CONTRACT_ITEMS, return_value=PAY_ITEMS), \
@@ -188,7 +198,17 @@ class TestProjectRollup:
             full = admin_client.get(URL, params={"include_empty": "true"}).json()["data"]
         assert [item["item_no"] for item in narrow["pay_items"]] == ["4.13 AAS"]
         assert [item["item_no"] for item in full["pay_items"]] == ["4.13 AAS", "73.21AC"]
-        assert line(full, "73.21AC")["live_total"] == {"quantity": 0.0, "flag_count": 0, "value": 0.0}
+        assert line(full, "73.21AC")["live_total"] == {"quantity": 0.0, "value": 0.0}
+
+    def test_no_state_carries_a_count(self, admin_client):
+        # Pilot sweep #3 dropped the Count columns: each state is its quantity and value only
+        with patch(PROJECTS, return_value=[PROJECT_ROW]), patch(CONTRACT_ITEMS, return_value=PAY_ITEMS), \
+                patch(PROGRESS, return_value=WALKTHROUGH):
+            data = admin_client.get(URL).json()["data"]
+        for item in data["pay_items"]:
+            for state in ("approved", "in_flight", "unclaimed", "live_total"):
+                assert set(item[state]) == {"quantity", "value"}
+        assert data["overall"]["approved_pct"] == 100.0
 
     def test_a_task_order_filter_reads_its_bundled_properties(self, admin_client):
         with patch(PROJECTS, return_value=[PROJECT_ROW]), patch(CONTRACT_ITEMS, return_value=PAY_ITEMS), \
@@ -295,7 +315,8 @@ class TestTaskOrderRollup:
         assert data["properties"][2]["overall"]["approved_pct"] is None
         assert data["properties"][2]["pay_items"] == []
         sites = [MAIN_ST, ELM_ST, OAK_ST]
-        assert run.call_args.args[1] == (PROJECT_ID, PROJECT_ID, PROJECT_ID, sites, sites, PROJECT_ID, sites, sites)
+        assert run.call_args.args[1] == (PROJECT_ID, PROJECT_ID, PROJECT_ID, sites, sites, PROJECT_ID, sites, sites,
+                                         PROJECT_ID, PROJECT_ID, sites, sites)
 
     def test_include_empty_lists_every_pay_item_for_each_property(self, admin_client):
         with patch(TASKS, return_value=[TASK_ORDER_ROW]), patch(CONTRACT_ITEMS, return_value=PAY_ITEMS),                 patch(PROGRESS, return_value=WALKTHROUGH):
@@ -336,8 +357,8 @@ class TestTaskOrderRollup:
 
 CSV_URL = f"/v1/projects/{PROJECT_ID}/progress-rollup.csv"
 TO_CSV_URL = f"/v1/task-orders/{TASK_ORDER_ID}/progress-rollup.csv"
-CSV_HEADER = ["Scope", "Item No", "Budget Code", "Unit", "Description", "Approved Qty", "Approved Count", "In Flight Qty",
-              "In Flight Count", "Unclaimed Qty", "Unclaimed Count", "Live Total Qty", "Live Total Count", "% Approved"]
+CSV_HEADER = ["Scope", "Item No", "Budget Code", "Unit", "Description", "Approved Qty", "In Flight Qty", "Unclaimed Qty",
+              "Live Total Qty", "% Approved"]
 # Half the sidewalk approved, a third of it in flight; nothing live on the concrete base
 MIXED = [flags(MAIN_ST, SIDEWALK, "approved", 3, "75.005"), flags(MAIN_ST, SIDEWALK, "in_flight", 2, "50"),
          flags(ELM_ST, SIDEWALK, "unclaimed", 1, "25")]
@@ -364,17 +385,17 @@ class TestProgressCsv:
         assert response.content.startswith(b"\xef\xbb\xbf") and b"\r\n" in response.content
         header, *rows = csv_rows(response)
         assert header == CSV_HEADER
-        assert rows == [[PROJECT_ID, "4.13 AAS", "SE384-CONS", "SF", 'Sidewalk 4"', "75.01", "3", "50.00", "2",
-                         "25.00", "1", "150.01", "6", "50.0"]]
+        assert rows == [[PROJECT_ID, "4.13 AAS", "SE384-CONS", "SF", 'Sidewalk 4"', "75.01", "50.00", "25.00", "150.01",
+                         "50.0"]]
         sidewalk = line(data, "4.13 AAS")
-        assert rows[0][13] == f"{sidewalk['approved_pct']:.1f}"
+        assert rows[0][9] == f"{sidewalk['approved_pct']:.1f}"
 
     def test_include_empty_lists_every_pay_item_a_null_percent_blank(self, admin_client):
         with patch(PROJECTS, return_value=[PROJECT_ROW]), patch(CONTRACT_ITEMS, return_value=PAY_ITEMS), \
                 patch(PROGRESS, return_value=WALKTHROUGH[:1]):
             _, *rows = csv_rows(admin_client.get(CSV_URL, params={"include_empty": "true"}))
         assert [row[1] for row in rows] == ["4.13 AAS", "73.21AC"]
-        assert rows[1][5:] == ["0.00", "0", "0.00", "0", "0.00", "0", "0.00", "0", ""]
+        assert rows[1][5:] == ["0.00", "0.00", "0.00", "0.00", ""]
 
     def test_a_task_order_or_a_site_names_the_scope_and_the_file(self, admin_client):
         with patch(PROJECTS, return_value=[PROJECT_ROW]), patch(CONTRACT_ITEMS, return_value=PAY_ITEMS), \
@@ -403,7 +424,7 @@ class TestProgressCsv:
         assert header == CSV_HEADER
         assert [(row[0], row[1]) for row in rows] == [
             ("TO-002", "4.13 AAS"), ("TO-002", "73.21AC"), ("138-22 227 Street", "4.13 AAS"), ("350 Main St", "73.21AC")]
-        assert rows[0][5:7] == ["383.44", "10"] and rows[0][13] == "100.0"
+        assert rows[0][5:7] == ["383.44", "0.00"] and rows[0][9] == "100.0"
 
     def test_filters_that_arent_the_projects_are_404_as_on_the_page(self, admin_client):
         with patch(PROJECTS, return_value=[PROJECT_ROW]), patch(TASKS, return_value=[]), patch(PROGRESS) as run:

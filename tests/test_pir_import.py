@@ -135,6 +135,35 @@ class TestDefaultPayItem:
     def test_without_defaults_nothing_is_given(self):
         assert prepared(sample()).flags[2]["pay_item_id"] is None
 
+    def test_a_corner_quadrant_is_classified_and_takes_4_13_aas_whatever_the_file_says(self):
+        # Pilot sweep #3 (Y5.1)
+        raw = sample()
+        flag = page_one(raw)["flags"][0]
+        flag.update(shape="corner_quadrant", dimensions={"H": 5.66, "C": 18, "R1": 12.58, "R2": 12, "A": 4.83, "B": 3.83},
+                    surveyed_is_assessable=True, surveyed_non_assessable_reason=None, surveyed_thickness="7in",
+                    pay_item_id=None)
+        (first, *_) = self.defaulted(raw).flags
+        assert (first["surveyed_is_assessable"], first["surveyed_non_assessable_reason"], first["surveyed_thickness"],
+                first["pay_item_id"]) == (False, "corner_quadrant", "4in", self.AAS)
+
+    def test_an_existing_flag_takes_no_pay_item(self):
+        # Pilot sweep #3: sidewalk that stays is never billed
+        raw = sample()
+        page_one(raw)["flags"][2].update(is_existing=True, pay_item_id=str(PAY_ITEM))
+        flag = self.defaulted(raw).flags[2]
+        assert flag["is_existing"] is True and flag["pay_item_id"] is None
+        assert (flag["surveyed_is_assessable"], flag["surveyed_non_assessable_reason"]) == (False, "existing_sidewalk")
+
+    def test_an_existing_corner_quadrant_is_dropped(self):
+        raw = sample()
+        page_one(raw)["flags"][0].update(
+            shape="corner_quadrant", dimensions={"H": 5.66, "C": 18, "R1": 12.58, "R2": 12, "A": 4.83, "B": 3.83},
+            is_existing=True)
+        result = self.defaulted(raw)
+        assert len(result.flags) == 4
+        (kind, page, index, reason) = reasons(result)[0]  # its areas and features go with it
+        assert (kind, page, index) == ("flag", 1, 0) and "a corner_quadrant flag can't be existing" in reason
+
 
 class TestDrops:
     def test_an_invalid_shape(self):

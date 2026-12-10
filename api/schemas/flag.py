@@ -20,11 +20,21 @@ FlagNonAssessableReason = Literal[
     "scaffolding", "other_perm_obstruction", "other_temp_obstruction",
     # Slice Y1.5: wholly outside its page's sidewalk strip (the strip's auto-flip sets it; a user may too)
     "outside_property_line",
+    # Pilot sweep #3: a corner quadrant's, which it always carries (FlagCreate._force_classification)
+    "corner_quadrant",
 ]
 FlagThickness = Literal["4in", "7in", "7in_as_4in"]
 # The DOT defect codes, in the order a flag stores them
 DEFECT_CODES = ("1", "2", "3", "4", "5", "6A", "6B", "6C")
 DefectCode = Literal["1", "2", "3", "4", "5", "6A", "6B", "6C"]
+
+
+# Pilot sweep #3: a corner quadrant is never assessed; it is stored 4in (never shown) and takes 4.13 AAS by default
+CORNER_QUADRANT_REASON = "corner_quadrant"
+CORNER_QUADRANT_THICKNESS = "4in"
+# An existing flag (sidewalk that stays) is stored non-assessable for this reason, with no pay item
+EXISTING_REASON = "existing_sidewalk"
+EXISTING_NOT_CORNER_QUADRANT = "a corner_quadrant flag can't be existing"
 
 
 def ordered_defect_codes(codes: list[str]) -> list[str]:
@@ -180,7 +190,10 @@ class FlagCreate(BaseModel):
     A flag being added to a PIR, and the whole record a PATCH is checked as once merged over the stored flag.
     Its dimensions are checked against its shape, and the survey's rules hold: an assessable flag has no
     non-assessable reason and any other has one; a flag added in the field, and only such a flag, has the mark
-    'none'; an override (reported_quantity) is above zero.
+    'none'; an override (reported_quantity) is above zero. Its classification is forced first (pilot sweep #3): a
+    corner quadrant is non-assessable for 'corner_quadrant', at 4in; an existing flag non-assessable for
+    'existing_sidewalk', with no pay item; the two can't go together; a flag that is neither and still carries the
+    'corner_quadrant' reason (its shape changed) goes back to assessable.
     """
 
     display_order: int = Field(ge=0)
@@ -198,6 +211,30 @@ class FlagCreate(BaseModel):
     reported_quantity: Optional[Decimal] = Field(default=None, gt=0, allow_inf_nan=False)
     quantity_delta_reason: Optional[str] = None
     defect_codes: list[DefectCode] = []
+    is_existing: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _force_classification(cls, data: Any) -> Any:
+        """
+        Force the classification a corner quadrant or an existing flag always has, before the survey's rules are checked.
+        Takes the raw flag (a dict, as sent or merged).
+        Returns it with surveyed_is_assessable, the reason, the thickness and the pay item set as forced; raises ValueError for a corner quadrant marked existing.
+        """
+        if not isinstance(data, dict):
+            return data
+        data = dict(data)
+        if data.get("shape") == "corner_quadrant":
+            if data.get("is_existing"):
+                raise ValueError(EXISTING_NOT_CORNER_QUADRANT)
+            data.update(surveyed_is_assessable=False, surveyed_non_assessable_reason=CORNER_QUADRANT_REASON,
+                        surveyed_thickness=CORNER_QUADRANT_THICKNESS)
+        elif data.get("is_existing"):
+            data.update(surveyed_is_assessable=False, surveyed_non_assessable_reason=EXISTING_REASON, pay_item_id=None)
+        elif data.get("surveyed_non_assessable_reason") == CORNER_QUADRANT_REASON:
+            # No longer a corner quadrant (A8): back to the default, for its user to classify again
+            data.update(surveyed_is_assessable=True, surveyed_non_assessable_reason=None)
+        return data
 
     @model_validator(mode="after")
     def _check(self) -> "FlagCreate":
@@ -241,6 +278,7 @@ class FlagUpdate(BaseModel):
     reported_quantity: Optional[Decimal] = None
     quantity_delta_reason: Optional[str] = None
     defect_codes: Optional[list[DefectCode]] = None
+    is_existing: Optional[bool] = None
 
 
 class FlagOut(BaseModel):
@@ -292,6 +330,8 @@ class FlagOut(BaseModel):
     # Its measurement (Slice Y3a), and whether that is a bundle of several flags (Slice Y4a: the workspace groups by it)
     measurement_id: Optional[UUID] = None
     bundled: bool = False
+    # Sidewalk that stays, drawn for context: never billed or assessed (pilot sweep #3)
+    is_existing: bool = False
 
 
 class FlagResponse(BaseModel):

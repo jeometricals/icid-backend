@@ -9,8 +9,8 @@ are the one source of them; replace_quantities runs them on their own, for an ID
 
 A row's source is 'manual' (a pay item of one of the IDR's reports, handed over as JSON), 'from_flags' (the flags
 the IDR claimed at approval, summed per pay item in the statement itself; migration 037), 'from_segments' (its curb
-segments, likewise; 044) or 'from_sites' (the pay items entered on its sites, per report and pay item;
-idr_report_site_pay_items.insert_site_quantities_cte, 054).
+segments, likewise; 044), 'from_features' (its detectable warning units, likewise; 066) or 'from_sites' (the pay items
+entered on its sites, per report and pay item; idr_report_site_pay_items.insert_site_quantities_cte, 054).
 """
 
 from datetime import date
@@ -147,7 +147,7 @@ def replace_quantities(idr_id: UUID, rows: list[dict[str, Any]]) -> Optional[int
 def list_source_quantities(idr_id: UUID, source: str) -> Optional[list[dict[str, Any]]]:
     """
     Fetch the pay-item rollup an approved IDR wrote from its drawings: its quantity rows of one source, as frozen at approval.
-    Takes the IDR's uuid and the source ('from_flags' or 'from_segments').
+    Takes the IDR's uuid and the source ('from_flags', 'from_segments' or 'from_features').
     Returns the rows (pay_item_ref, budget_code, description, unit, amount) by item number then budget code; empty for an IDR without any; None on failure.
     """
     sql = """

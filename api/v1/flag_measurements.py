@@ -29,6 +29,10 @@ MEASUREMENT_ROLES = ("oe", "re")
 CENT = Decimal("0.01")
 
 
+# An existing flag (pilot sweep #3) is sidewalk that stays: never measured for billing, so never bundled
+EXISTING_NOT_BUNDLED = "An existing flag cannot be bundled"
+
+
 def _page_writer(found: dict = Depends(pir_page_member), user: UserOut = Depends(no_demo_pir_writes)) -> dict:
     """
     FastAPI dependency for bundling on a page: the signed-in user must be on its project (or an admin), not a demo user, and hold the OE or RE role there (or be an admin).
@@ -113,7 +117,7 @@ def bundle_flags(pir_page_id: UUID, body: BundleIn, page: dict = Depends(_page_w
     """
     Bundle a page's flags into one measurement (Slice Y3b-2): two or more live, unclaimed flags in solo measurements, of one thickness, assessment and pay item, sharing edges in one chain (within 0.1 ft). The measurement is the outline the OE measured (1 to 3 rectangles, outer_area their sum, needs_remeasure false), its deductions the flags' areas and subtracted features of 1 SF or more; each flag takes a share by its own area. In one statement, which checks the flags again. For an OE or RE on the project, or an admin; not a demo user.
     Takes the page's id as a path parameter, the flags' ids and the outline in the body, the page (loaded by _page_writer) and the user.
-    Returns a MeasurementResponse (201) with the bundle and its members; raises 400 for a flag that can't be bundled (each case named) or a page that is deleted or has no scale, 403 for a demo user or a user without the role, 404 for an unknown page, 409 when the flags changed meanwhile and 422 for a malformed body or a corner-quadrant flag (Slice Y5: never bundled).
+    Returns a MeasurementResponse (201) with the bundle and its members; raises 400 for a flag that can't be bundled (each case named) or a page that is deleted or has no scale, 403 for a demo user or a user without the role, 404 for an unknown page, 409 when the flags changed meanwhile and 422 for a malformed body, a corner-quadrant flag (Slice Y5: never bundled) or an existing one (pilot sweep #3: never billed).
     """
     if page["deleted_at"] is not None:
         raise HTTPException(status_code=400, detail=PAGE_DELETED)
@@ -142,6 +146,8 @@ def bundle_flags(pir_page_id: UUID, body: BundleIn, page: dict = Depends(_page_w
     for flag in flags:
         if flag["shape"] == CORNER_QUADRANT:
             raise HTTPException(status_code=422, detail=f"{NOT_BUNDLED_MESSAGE}: {_name(flag)}")
+        if flag["is_existing"]:
+            raise HTTPException(status_code=422, detail=f"{EXISTING_NOT_BUNDLED}: {_name(flag)}")
         if flag["claimed_by_idr_id"] is not None:
             raise HTTPException(status_code=400,
                                 detail=f"{_name(flag)} is claimed by IDR {flag['claimed_by_idr_number']}")

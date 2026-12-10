@@ -49,7 +49,8 @@ OTHER_ROW = {**USER_ROW, "uuid": UUID(OTHER_ID), "email": "khang@magnoleng.pc", 
 NO_REFERENCES = {"idrs": 0, "project_users": 0, "audit": 0, "field_edits": 0, "attachments": 0, "properties": 0,
                  "task_orders": 0, "task_order_properties": 0, "pirs": 0,
                  "flags": 0, "pir_pages": 0, "non_assessable_areas": 0, "features": 0, "segments": 0,
-                 "idr_flag_attributions": 0, "idr_segment_attributions": 0, "match_lines": 0,
+                 "idr_flag_attributions": 0, "idr_segment_attributions": 0, "idr_feature_attributions": 0,
+                 "match_lines": 0,
                  "ped_ramp_corners": 0, "ped_ramp_inspections": 0, "ped_ramp_tifs": 0, "ped_ramp_photos": 0,
                  "idr_report_sites": 0, "idr_report_site_pay_items": 0, "sidewalk_strips": 0, "flag_edits": 0,
                  "flag_measurements": 0, "measurement_edits": 0}
@@ -274,6 +275,7 @@ class TestPermanentDeleteUser:
         {**NO_REFERENCES, "pirs": 4}, {**NO_REFERENCES, "flags": 6}, {**NO_REFERENCES, "pir_pages": 2},
         {**NO_REFERENCES, "non_assessable_areas": 2}, {**NO_REFERENCES, "features": 3}, {**NO_REFERENCES, "segments": 1},
         {**NO_REFERENCES, "idr_flag_attributions": 2}, {**NO_REFERENCES, "idr_segment_attributions": 1},
+        {**NO_REFERENCES, "idr_feature_attributions": 2},
         {**NO_REFERENCES, "match_lines": 2}, {**NO_REFERENCES, "ped_ramp_corners": 1},
         {**NO_REFERENCES, "ped_ramp_inspections": 1}, {**NO_REFERENCES, "ped_ramp_tifs": 2},
         {**NO_REFERENCES, "ped_ramp_photos": 3}, {**NO_REFERENCES, "idr_report_sites": 2}, {**NO_REFERENCES, "idr_report_site_pay_items": 3},
@@ -282,7 +284,7 @@ class TestPermanentDeleteUser:
         {"idrs": 4, "project_users": 2, "audit": 9, "field_edits": 3, "attachments": 1, "properties": 1,
          "task_orders": 2, "task_order_properties": 5, "pirs": 1, "flags": 3, "pir_pages": 1,
          "non_assessable_areas": 1, "features": 2, "segments": 1, "idr_flag_attributions": 1,
-         "idr_segment_attributions": 1, "match_lines": 1, "ped_ramp_corners": 2, "ped_ramp_inspections": 1,
+         "idr_segment_attributions": 1, "idr_feature_attributions": 1, "match_lines": 1, "ped_ramp_corners": 2, "ped_ramp_inspections": 1,
          "ped_ramp_tifs": 1, "ped_ramp_photos": 4, "idr_report_sites": 1, "idr_report_site_pay_items": 2,
          "sidewalk_strips": 1, "flag_edits": 3, "flag_measurements": 3, "measurement_edits": 1},
     ])
@@ -316,6 +318,7 @@ class TestPermanentDeleteUser:
                           "icid.segments s WHERE %s IN (s.created_by, s.deleted_by)",
                           "icid.idr_flag_attributions ifa WHERE ifa.set_by = %s",
                           "icid.idr_segment_attributions isa WHERE isa.set_by = %s",
+                          "icid.idr_feature_attributions ifta WHERE ifta.set_by = %s",
                           "icid.pir_match_lines ml WHERE %s IN (ml.created_by, ml.deleted_by)",
                           "icid.ped_ramp_corners rc WHERE %s IN (rc.created_by, rc.deleted_by)",
                           "icid.ped_ramp_inspections ri WHERE %s IN (ri.inspector_uuid, ri.re_uuid, ri.returned_by, ri.created_by, ri.last_unlocked_by)",
@@ -328,15 +331,15 @@ class TestPermanentDeleteUser:
                           "icid.flag_measurements fm WHERE %s IN (fm.created_by, fm.updated_by)",
                           "icid.measurement_edits me WHERE me.editor_uuid = %s"):
             assert reference in one_line
-        assert params == (UUID(USER_ID),) * 27
+        assert params == (UUID(USER_ID),) * 28
         # schema.sql has no foreign key to users that the count leaves out
         schema = ROOT.joinpath("schema.sql").read_text(encoding="utf-8")
-        # the forty-nine counted (each table's last_unlocked_by, the report sites' added_by and updated_by and the site pay
+        # the fifty counted (each table's last_unlocked_by, the report sites' added_by and updated_by and the site pay
         # items' added_by too) (the properties', task orders', bundles', PIRs', flags', PIR pages', non-assessable
-        # areas', features', segments', IDR flag and segment attributions', match lines', ped ramp corners',
+        # areas', features', segments', IDR flag, segment and DWU attributions', match lines', ped ramp corners',
         # inspections', TIFs' and photos' among them; Slice Y1.5's tax-map PDF uploader, strip setter and flag editor;
         # Slice Y3a's measurement creator and updater and measurement editor), and users.deleted_by
-        assert schema.count("REFERENCES icid.users(uuid)") == 50
+        assert schema.count("REFERENCES icid.users(uuid)") == 51
 
     def test_a_user_who_isnt_soft_deleted_is_404(self, admin_client):
         with patch(QUERY, side_effect=[[USER_ROW]]) as run, patch("api.services.attachments.remove_files") as remove:

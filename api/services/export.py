@@ -33,6 +33,7 @@ from api.services import (
     export_swcb,
 )
 from api.services.idr_flags import IdrFlagError, export_lines
+from api.services.idr_features import IdrFeatureError, export_feature_lines
 from api.services.idr_segments import IdrSegmentError, export_segment_lines
 from api.services.pay_item_sources import site_export_lines
 from api.services import export_general
@@ -138,13 +139,13 @@ def _general_for_export(idr_id: UUID) -> Optional[_General]:
 def _flag_lines(idr: dict[str, Any]) -> list[dict[str, Any]]:
     """
     Lay out an IDR's flag rollup (idr_flags.export_lines), then its curb segments' (idr_segments.export_segment_lines),
-    as pay items: live before approval, as frozen at approval after. They carry no id, so no redline touches them.
+    then its DWUs' (idr_features.export_feature_lines), as pay items: live before approval, as frozen at approval after. They carry no id, so no redline touches them.
     Takes the IDR row.
-    Returns the rows (empty when there are none); raises ExportDataError when the IDR's flags or segments can't be read.
+    Returns the rows (empty when there are none); raises ExportDataError when the IDR's flags, segments or DWUs can't be read.
     """
     try:
-        return export_lines(idr) + export_segment_lines(idr)
-    except (IdrFlagError, IdrSegmentError) as exc:
+        return export_lines(idr) + export_segment_lines(idr) + export_feature_lines(idr)
+    except (IdrFlagError, IdrSegmentError, IdrFeatureError) as exc:
         raise ExportDataError(str(exc)) from exc
 
 

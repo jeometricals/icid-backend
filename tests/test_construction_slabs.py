@@ -75,3 +75,14 @@ class TestEdges:
 
     def test_a_slabs_bounds_cover_its_flags(self):
         assert group_bounds([square(0, 0), square(5, 2)]) == (0, 0, 10, 7)
+
+
+class TestCornerQuadrantSlabs:
+    def test_a_corner_quadrant_is_never_slabbed_with_its_neighbours(self):
+        # Pilot sweep #3: its own outline, classification and label
+        source = {"surveyed_thickness": "4in", "surveyed_is_assessable": False}
+        plain = SketchItem("flag", square(0, 0).points, {**source, "id": "a", "shape": "rectangle"})
+        quadrant = SketchItem("flag", square(5, 0).points, {**source, "id": "b", "shape": "corner_quadrant"})
+        assert slab_groups([plain, quadrant]) == [[plain], [quadrant]]
+        twin = SketchItem("flag", square(5, 0).points, {**source, "id": "c", "shape": "rectangle"})
+        assert slab_groups([plain, twin]) == [[plain, twin]]

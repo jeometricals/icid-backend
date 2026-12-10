@@ -96,6 +96,7 @@ _FLAG_COLUMNS = (
             (f.reported_quantity IS NOT NULL) AS is_overridden,
             f.quantity_delta_reason, f.created_at, f.updated_at, f.created_by, f.deleted_at, f.deleted_by,
             f.claimed_by_idr_id, f.constructed_on, f.measurement_id, fm.surveyed_is_assessable IS NOT NULL AS bundled,
+            f.is_existing,
             (SELECT claimer.idr_number FROM icid.idrs claimer WHERE claimer.idr_id = f.claimed_by_idr_id)
                 AS claimed_by_idr_number,
             pg.deleted_at AS page_deleted_at, pir.deleted_at AS pir_deleted_at, p.deleted_at AS property_deleted_at"""
@@ -124,7 +125,7 @@ _WRITABLE_TYPES = {
     "display_order": "int", "added_in_field": "boolean", "shape": "text", "dimensions": "jsonb", "sketch_x": "real",
     "sketch_y": "real", "rotation": "real", "surveyed_mark": "text", "surveyed_is_assessable": "boolean",
     "surveyed_non_assessable_reason": "text", "surveyed_thickness": "text", "pay_item_id": "uuid",
-    "reported_quantity": "numeric", "quantity_delta_reason": "text", "defect_codes": "text[]",
+    "reported_quantity": "numeric", "quantity_delta_reason": "text", "defect_codes": "text[]", "is_existing": "boolean",
 }
 # What the PIR import writes, as this module does
 WRITABLE_TYPES = _WRITABLE_TYPES

@@ -96,12 +96,13 @@ def list_remesh_neighbours(pir_page_id: UUID) -> Optional[list[dict[str, Any]]]:
     that is a bundle and whether a member of it is claimed.
     Takes the page's id.
     Returns [{id, display_order, measurement_id, shape, dimensions, sketch_x, sketch_y, rotation, surveyed_thickness,
-    surveyed_is_assessable, pay_item_id, claimed_by_idr_id, claimed_by_idr_number, scale_px_per_ft, bundled, frozen}],
+    surveyed_is_assessable, pay_item_id, claimed_by_idr_id, is_existing, claimed_by_idr_number, scale_px_per_ft, bundled,
+    frozen}],
     or None on failure.
     """
     sql = f"""
         SELECT f.id, f.display_order, f.measurement_id, f.shape, f.dimensions, f.sketch_x, f.sketch_y, f.rotation,
-               f.surveyed_thickness, f.surveyed_is_assessable, f.pay_item_id, f.claimed_by_idr_id,
+               f.surveyed_thickness, f.surveyed_is_assessable, f.pay_item_id, f.claimed_by_idr_id, f.is_existing,
                (SELECT i.idr_number FROM icid.idrs i WHERE i.idr_id = f.claimed_by_idr_id) AS claimed_by_idr_number,
                pg.scale_px_per_ft, {BUNDLED} AS bundled, {_HAS_CLAIMED.format(id="f.measurement_id")} AS frozen
         FROM icid.flags f

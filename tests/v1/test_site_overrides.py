@@ -94,7 +94,7 @@ class TestSetting:
     def test_nothing_to_override_is_400(self, admin_client):
         response, run = override_call(admin_client, "post", json={
             "contract_item_id": str(CONTRACT_ITEM_ID), "quantity": 5, "overrides_auto": True}, auto=None)
-        assert response.status_code == 400 and "No flags or curb segments on this site fill that pay item" in \
+        assert response.status_code == 400 and "No flags, curb segments or DWUs on this site fill that pay item" in \
             response.json()["detail"]
         assert writes(run) == []
 
@@ -209,7 +209,7 @@ class TestDroppedAtApproval:
         assert "(SELECT count(*) FROM dropped_overrides) AS overrides_dropped" in one_line
         body = response.json()
         assert body["overrides_dropped"] == 1
-        assert body["message"] == "IDR approved; 1 site override was dropped, its flags or curb segments already claimed"
+        assert body["message"] == "IDR approved; 1 site override was dropped, its flags, curb segments or DWUs already claimed"
 
     def test_nothing_dropped_says_nothing(self):
         response, _ = approve(moved=[{**APPROVED_IDR, "flags_claimed": 0, "overrides_dropped": 0}])

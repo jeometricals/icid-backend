@@ -28,13 +28,13 @@ def property_label(row: dict[str, Any]) -> str:
                               row["intersection_street_2"], row["quadrant"], row["facing_street"])
 
 
-def _bucket(quantity: Decimal, flag_count: int, unit_price: Decimal) -> dict[str, Any]:
+def _bucket(quantity: Decimal, unit_price: Decimal) -> dict[str, Any]:
     """
-    Hand out what a pay item's flags in one state come to.
-    Takes their summed quantity, their count and the pay item's unit price.
-    Returns {quantity, flag_count, value}.
+    Hand out what a pay item's flags in one state come to (pilot sweep #3 dropped their count).
+    Takes their summed quantity and the pay item's unit price.
+    Returns {quantity, value}.
     """
-    return {"quantity": float(quantity), "flag_count": flag_count, "value": money(quantity * unit_price)}
+    return {"quantity": float(quantity), "value": money(quantity * unit_price)}
 
 
 def _rollup(pay_items: list[dict[str, Any]], rows: Iterable[dict[str, Any]], include_empty: bool) -> dict[str, Any]:
@@ -66,8 +66,8 @@ def _rollup(pay_items: list[dict[str, Any]], rows: Iterable[dict[str, Any]], inc
         lines.append({
             "pay_item_id": item["pay_item_id"], "item_no": item["item_no"], "budget_code": item["budget_code"],
             "description": item["description"], "unit": item["unit"], "unit_price": float(price),
-            **{state: _bucket(*states[state], price) for state in STATES},
-            "live_total": _bucket(quantity, count, price),
+            **{state: _bucket(states[state][0], price) for state in STATES},
+            "live_total": _bucket(quantity, price),
             "approved_pct": percent(states["approved"][0], quantity),
         })
 

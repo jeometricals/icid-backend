@@ -1,6 +1,6 @@
 """
 SQL for a property's pay items across IDRs (Slice V5): what each IDR that isn't deleted reports on it, from its flags,
-its curb segments (an approved IDR's claimed, an open IDR's attributed) and the pay items entered on it as an imported
+its curb segments and its DWUs (an approved IDR's claimed, an open IDR's attributed) and the pay items entered on it as an imported
 site. The PIR workspace's "Pay Items Reported" reads it; api/services/property_pay_items.py groups it.
 """
 
@@ -8,6 +8,7 @@ from typing import Any, Optional
 from uuid import UUID
 
 from api.db.runner import run_query
+from api.queries.idr_features import PROPERTY_FEATURE_LINES
 from api.queries.idr_flags import PROPERTY_FLAG_LINES
 from api.queries.idr_report_site_pay_items import OVERRIDE_DROPPED_SQL, SITE_UNIT
 from api.queries.idr_segments import PROPERTY_SEGMENT_LINES
@@ -26,7 +27,7 @@ _SITE_LINES = f"""
 
 def property_pay_item_lines(property_id: UUID) -> Optional[list[dict[str, Any]]]:
     """
-    List what every IDR that isn't deleted reports on a property, a row per IDR and flag, curb segment or site pay item:
+    List what every IDR that isn't deleted reports on a property, a row per IDR and flag, curb segment, DWU or site pay item:
     its source, element, contract item (number, budget code, description, unit) and amount, with the IDR's number, work
     date, status and inspector's name. Rows whose amount can't be given in their pay item's unit are left out.
     Takes the property's uuid.
@@ -38,10 +39,11 @@ def property_pay_item_lines(property_id: UUID) -> Optional[list[dict[str, Any]]]
                NULLIF(concat_ws(' ', u.first_name, u.last_name), '') AS reporter_name
         FROM ({PROPERTY_FLAG_LINES}
               UNION ALL{PROPERTY_SEGMENT_LINES}
+              UNION ALL{PROPERTY_FEATURE_LINES}
               UNION ALL{_SITE_LINES}
         ) l
         JOIN icid.idrs i ON i.idr_id = l.idr_id
         LEFT JOIN icid.users u ON u.uuid = i.reporter_uuid
         WHERE l.amount IS NOT NULL
         ORDER BY i.report_date DESC, i.idr_number NULLS LAST, l.item_no, l.budget_code;"""
-    return run_query(sql, (property_id, property_id, property_id))
+    return run_query(sql, (property_id, property_id, property_id, property_id))

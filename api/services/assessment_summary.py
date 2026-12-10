@@ -8,6 +8,8 @@ Each flag is measured exactly as the Construction Report measures it (constructi
 property's row adds up to its PDFs. A flag's day is its property's Date Constructed (page 1's title block), or the
 day its IDR was approved when that isn't typed (counted in the tab's footer); its month is that day's. 7" assessed as
 4" counts in the 4" columns at the 4" rate, noted in Remarks. Values are written whole; the cells show two decimals.
+Only flags are read: a detectable warning unit (pilot sweep #3 D') is DOT infrastructure, billed to the contractor and
+never assessed to the homeowner, so it is in no row (api/queries/assessment_summary.py reads icid.flags alone).
 
 The Assessment Summary polish (ML1a-c, ML4b): the monthly workbook has a tab for every month of its range, an empty one
 a shell; both workbooks can be narrowed to a task order's properties, come as CSV too, and carry a footer on every tab

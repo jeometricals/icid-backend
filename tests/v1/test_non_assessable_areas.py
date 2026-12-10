@@ -35,7 +35,7 @@ FLAG_ROW = {"id": FLAG_ID, "pir_id": PIR_ID, "pir_page_id": PAGE_ID, "property_i
             "display_order": 1, "added_in_field": False, "shape": "rectangle", "dimensions": {"L": 5.0, "W": 4.0},
             "sketch_x": None, "sketch_y": None, "rotation": 0.0, "surveyed_mark": "cross",
             "surveyed_is_assessable": True, "surveyed_non_assessable_reason": None, "surveyed_thickness": "4in",
-            "is_constructed": False, "pay_item_id": None, "defect_codes": [], "computed_quantity": Decimal("20.00"),
+            "is_constructed": False, "is_existing": False, "pay_item_id": None, "defect_codes": [], "computed_quantity": Decimal("20.00"),
             "reported_quantity": None, "non_assessable_areas_count": 0, "non_assessable_quantity": Decimal("0"),
             "subtracted_quantity": Decimal("0"), "net_quantity": Decimal("20.00"), "quantity": Decimal("20.00"),
             "is_overridden": False, "quantity_delta_reason": None, "created_at": CREATED, "updated_at": CREATED,
