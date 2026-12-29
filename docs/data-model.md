@@ -583,7 +583,7 @@ Demo users only read.
 | `surveyed_thickness` | TEXT NOT NULL | `4in`, `7in` or `7in_as_4in`; CHECK `chk_flags_thickness` |
 | `is_constructed` | BOOLEAN NOT NULL | Default false; true exactly while an approved IDR claims it (`chk_flags_claim_consistent`, migration 037). Set by approval, never by a flag route |
 | `pay_item_id` | UUID | FK → `contract_items.contract_item_id`, **ON DELETE SET NULL**; a contract item of the PIR's project (the API checks); `idx_flags_pay_item` (live, mapped flags) |
-| `computed_quantity` | NUMERIC NOT NULL | The shape's area in square feet, 2 decimal places, computed by the API. Its **net** area (in responses, not stored) is, since Y3a, its part of its measurement's outer area (`round(outer_area x area_share_fraction, 2)`; for a solo measurement exactly this) less its non-assessable areas and the live `subtract` features naming it, never below 0 |
+| `computed_quantity` | NUMERIC NOT NULL | The shape's area in square feet, 2 decimal places, computed by the API. Its **net** area (in responses, not stored) is, since Y3a, its part of its measurement's outer area (`round(outer_area x area_share_fraction, 2)`; for a solo measurement exactly this) less, in a bundle, the bundle's deductions that lie on it and, on a solo measurement, its non-assessable areas and the live `subtract` features naming it, never below 0 |
 | `reported_quantity` | NUMERIC | An override, above 0 (`chk_flags_reported_quantity`); NULL means the net area stands |
 | `defect_codes` | TEXT[] NOT NULL | The DOT defect codes marked on it, a subset of `1` `2` `3` `4` `5` `6A` `6B` `6C` (`chk_flags_defect_codes`), stored in that order, each once; default `{}`. Migration 034 |
 | `quantity_delta_reason` | TEXT | Why the override differs |
@@ -606,8 +606,8 @@ What a flag's area is measured from (Slice Y3a, migration 061). Since Y3a every 
 measurement**, one flag's own, made by 061's backfill (every flag, live and soft-deleted), by a flag's create and by the
 Smart PIR import, in the flag's own statement, and kept in step by a flag PATCH (its shape, dimensions and area, in the
 same statement). Every reader of a flag's quantity reads it through the measurement (`quantity_laterals` in
-`api/queries/flags.py`): `COALESCE(reported_quantity, GREATEST(round((outer_area - its deductions) x
-area_share_fraction, 2) - (a solo measurement only) the flag's areas - its subtracted features, 0))`, which for a solo
+`api/queries/flags.py`): `COALESCE(reported_quantity, GREATEST(round(outer_area x area_share_fraction, 2) -
+its deductions whose source_flag_id is the flag - (a solo measurement only) the flag's areas - its subtracted features, 0))`, which for a solo
 measurement is the net of before.
 
 A **bundle** (Slice Y3b, migration 062) measures several abutting flags of one pay item and thickness, assessable or not, on one page, which it

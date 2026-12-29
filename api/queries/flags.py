@@ -15,12 +15,13 @@ from api.queries.flag_measurements import (
     snapshot_intent,
 )
 
-# A flag's net area (Slice Y3a: through its measurement, fm): its part of the measurement's outer area less the
-# measurement's deductions (ded), to the cent, then, on a solo measurement only, less its own non-assessable areas and
-# the features subtracted from it, never below 0. A solo measurement's outer area is the flag's own computed_quantity,
+# A flag's net area (Slice Y3a: through its measurement, fm): its part of the measurement's outer area, to the
+# cent, less the measurement's deductions that are this flag's (ded, by source_flag_id: a deduction comes off the flag
+# it lies on and no other), then, on a solo measurement only, less its own non-assessable areas and the features
+# subtracted from it, never below 0. A solo measurement's outer area is the flag's own computed_quantity,
 # its share 1 and its deductions none, so this is the flag's shape's area less those, as before Y3a. A bundle's
 # deductions are its members' covers (Slice Y3b), so its members' own aren't taken off again.
-_NET = ("GREATEST(round((fm.outer_area - ded.quantity) * f.area_share_fraction, 2)"
+_NET = ("GREATEST(round(fm.outer_area * f.area_share_fraction, 2) - ded.quantity"
         " - CASE WHEN fm.surveyed_is_assessable IS NULL THEN naa.quantity + sub.quantity ELSE 0 END, 0)")
 # What counts as a flag's quantity, in square feet: its override, or else its net area. Needs QUANTITY_LATERALS.
 FLAG_QUANTITY = f"COALESCE(f.reported_quantity, {_NET})"
@@ -28,7 +29,7 @@ FLAG_QUANTITY = f"COALESCE(f.reported_quantity, {_NET})"
 
 def quantity_laterals(measurements: str = "icid.flag_measurements") -> str:
     """
-    The joins a flag's quantity reads, for a row source named f: its measurement (fm) and the measurement's deductions (ded), its areas (its live ones, and, once it is deleted, those deleted with it, at the same moment) and the live features subtracted from it.
+    The joins a flag's quantity reads, for a row source named f: its measurement (fm) and the measurement's deductions that are the flag's own (ded), its areas (its live ones, and, once it is deleted, those deleted with it, at the same moment) and the live features subtracted from it.
     Takes where its measurement is read from: the table, or the name of a CTE of measurements the same statement writes (a statement can't read its own writes from the table).
     Returns the SQL, to follow the FROM clause that defines f.
     """
@@ -37,6 +38,7 @@ def quantity_laterals(measurements: str = "icid.flag_measurements") -> str:
         CROSS JOIN LATERAL (
             SELECT COALESCE(sum((deduction ->> 'area_sf')::numeric), 0) AS quantity
             FROM jsonb_array_elements(fm.deductions) deduction
+            WHERE deduction ->> 'source_flag_id' = f.id::text
         ) ded
         CROSS JOIN LATERAL (
             SELECT count(*) AS area_count, COALESCE(sum(na.computed_quantity), 0) AS quantity

@@ -144,7 +144,7 @@ class TestCreateFlag:
         assert "WHERE page.pir_page_id = %s AND page.deleted_at IS NULL" in one_line
         assert run.call_args.args[1][CREATOR + 1] == PAGE_ID
         assert "ci.contract_item_id = %s::uuid AND ci.project_id = p.project_id" in one_line
-        assert "COALESCE(f.reported_quantity, GREATEST(round((fm.outer_area - ded.quantity) * f.area_share_fraction, 2) - CASE WHEN fm.surveyed_is_assessable IS NULL THEN naa.quantity + sub.quantity ELSE 0 END, 0)) AS quantity" in one_line
+        assert "COALESCE(f.reported_quantity, GREATEST(round(fm.outer_area * f.area_share_fraction, 2) - ded.quantity - CASE WHEN fm.surveyed_is_assessable IS NULL THEN naa.quantity + sub.quantity ELSE 0 END, 0)) AS quantity" in one_line
         assert "%s::real" in one_line and "%s::jsonb" in one_line  # a NULL parameter is typed, not text
 
     def test_the_flag_comes_with_its_solo_measurement_in_the_same_statement(self, admin_client):
@@ -764,7 +764,7 @@ class TestNetQuantity:
         with patch(FLAGS, return_value=[]) as run:
             list_flags(PIR_ID)
         one_line = " ".join(run.call_args.args[0].split())
-        assert "GREATEST(round((fm.outer_area - ded.quantity) * f.area_share_fraction, 2) - CASE WHEN fm.surveyed_is_assessable IS NULL THEN naa.quantity + sub.quantity ELSE 0 END, 0) AS net_quantity" in one_line
+        assert "GREATEST(round(fm.outer_area * f.area_share_fraction, 2) - ded.quantity - CASE WHEN fm.surveyed_is_assessable IS NULL THEN naa.quantity + sub.quantity ELSE 0 END, 0) AS net_quantity" in one_line
         # Slice Y3a: through the flag's measurement, which every flag has
         assert "JOIN icid.flag_measurements fm ON fm.measurement_id = f.measurement_id" in one_line
         # an area counts while live, and once its flag is deleted, if it went with the flag

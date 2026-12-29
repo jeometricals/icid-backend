@@ -785,8 +785,8 @@ CREATE INDEX pir_pages_pir_idx ON icid.pir_pages (pir_id);
 -- FLAG MEASUREMENT (Slice Y3a, migration 061): what a flag's area is measured from. Since Y3a every flag has one; in
 -- Y3a each is a solo measurement, one flag's own: its outer shape and dimensions are the flag's and outer_area its
 -- computed_quantity (kept in step by the flag's create, PATCH and the Smart PIR import), deductions [] and
--- needs_remeasure false. A flag's quantity is COALESCE(reported_quantity, GREATEST(round((outer_area - its
--- measurement's deductions) x area_share_fraction, 2) - (a solo one only) its areas - its subtracted features, 0))
+-- needs_remeasure false. A flag's quantity is COALESCE(reported_quantity, GREATEST(round(outer_area x
+-- area_share_fraction, 2) - its measurement's deductions whose source_flag_id it is - (a solo one only) its areas - its subtracted features, 0))
 -- (api/queries/flags.py). A bundle (Slice Y3b, migration 062) measures several abutting flags of one classification,
 -- which it carries (pay_item_id, surveyed_thickness, surveyed_is_assessable: NULL on a solo measurement, so set exactly
 -- on a bundle); its deductions are its members' areas and subtracted features of 1 SF or more. retired_at: a bundle

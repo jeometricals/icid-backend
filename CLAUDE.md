@@ -961,9 +961,9 @@ Any change must follow these.
     in the flag's own statement (`solo_measurements_insert`), and moved with the flag by its PATCH (`update_flag`, the
     editor stamped only when the shape, dimensions or area changed). The pay item, thickness and assessment stay on the
     flag; bundles, deductions, remeasuring and `measurement_edits`' first writer are Y3b's.
-  - **One reader path.** A flag's net area is `GREATEST(round((outer_area - deductions) x area_share_fraction, 2) - its
+  - **One reader path.** A flag's net area is `GREATEST(round(outer_area x area_share_fraction, 2) - its deductions - its
     areas - its subtracted features, 0)`, its own areas and features taken off on a solo measurement only (Y3b-1: a
-    bundle's are its deductions) (`_NET`, through `quantity_laterals` in `api/queries/flags.py`), so every reader of
+    bundle's are its deductions, each coming off the flag it lies on, `source_flag_id`, and no other) (`_NET`, through `quantity_laterals` in `api/queries/flags.py`), so every reader of
     `FLAG_QUANTITY` / `FLAG_AMOUNT` goes through the measurement: flag responses, an IDR's flags (rollup, export lines,
     site amounts, SMART sheets), Pay Items Reported, approval's `from_flags` rows, Progress, the Construction Report, the
     Assessment Summary and Y2's clip. A statement that writes the measurement reads it from its own CTE
