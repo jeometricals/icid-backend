@@ -17,7 +17,8 @@ larger than its flag, which the Measure caps at the flag), an "Adjustment to box
 A bundle (Slice Y3b-2) prints as one measurement, M1..Mk per report by its lowest flag number there: its flags as a
 range, one row of their own areas (so the table's Total stays the flags' gross area), then its derivation as lines of
 text (the rectangles the OE measured, each deduction with its flag, the net, and what this IDR's flags take when the
-report holds only some of them). Its flags' own areas aren't listed as pieces: what the bundle's measure takes off
+report holds only some of them). One holding assessable and non-assessable flags lists the latter as one piece, by
+their numbers. Its flags' own areas aren't listed as pieces: what the bundle's measure takes off
 them is in the adjustment.
 """
 
@@ -270,7 +271,7 @@ def bundle_calc(number: int, members: list[dict[str, Any]], labels: dict[str, st
 def calc_groups(flags: list[dict[str, Any]], measure: Measure, labels: dict[str, str],
                 numbers: Optional[dict[str, int]] = None) -> list[CalcGroup]:
     """
-    Lay out the calculations panel: per thickness with flags, in the Measure's order, every flag in a solo measurement (Length x Width = Sub-Total) and every bundle (bundle_calc, Slice Y3b-2), then the non-assessable pieces (a flag surveyed non-assessable whole, a bundle of them whole, an area on an assessable flag in a solo measurement, the part of an assessable flag its IDR's approval clipped at the property line), and the Measure's figures.
+    Lay out the calculations panel: per thickness with flags, in the Measure's order, every flag in a solo measurement (Length x Width = Sub-Total) and every bundle (bundle_calc, Slice Y3b-2), then the non-assessable pieces (a flag surveyed non-assessable whole, a bundle's such flags together, an area on an assessable flag in a solo measurement, the part of an assessable flag its IDR's approval clipped at the property line), and the Measure's figures.
     Takes the flags (list_report_flags, their areas with id, shape, dimensions and computed_quantity, clipped_sf and bundle), the Measure (compute_measure), the labels (construction_sketch.number_items) and the report's bundle numbers (bundle_numbers; None: numbered among these flags).
     Returns the groups; a thickness without flags has none.
     """
@@ -307,8 +308,14 @@ def calc_groups(flags: list[dict[str, Any]], measure: Measure, labels: dict[str,
         for key, members in sorted(bundled.items(), key=lambda item: numbers.get(item[0], 0)):
             bundle = bundle_calc(numbers.get(key, 0), members, labels)
             bundles.append(bundle)
-            if not members[0]["surveyed_is_assessable"]:
+            non = [flag for flag in members if not flag["surveyed_is_assessable"]]
+            if len(non) == len(members):
                 pieces.append(CalcRow(f"M{bundle.number}", f"Flags {bundle.flags}", "", bundle.own_area))
+            elif non:
+                # Some of its flags: their numbers rarely run on, so they print across Length to Width
+                numbered = flag_ranges([labels.get(f"flag:{flag['id']}", "") for flag in non])
+                pieces.append(CalcRow(f"M{bundle.number}", "", "", sum((Decimal(flag["computed_quantity"]) for flag in non), ZERO),
+                                      f"Flag{'' if len(non) == 1 else 's'} {numbered}"))
         rows.sort(key=lambda calc: _number(calc.label))
         pieces.sort(key=lambda calc: _number(calc.label))
         listed = sum((piece.sub_total for piece in pieces), ZERO)

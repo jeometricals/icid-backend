@@ -107,22 +107,32 @@ class TestBundle:
         assert [m["display_order"] for m in body["data"]["members"]] == [1, 2]
         sql, params = next(call.args for call in run.call_args_list if "bd_new AS" in call.args[0])
         ids = [A["id"], B["id"]]
-        assert params[:7] == (ADMIN_ID, ids, PAGE_ID, "4in", True, None, ids)
-        assert params[7].obj == {"rectangles": [{"L": 10.0, "W": 5.0}]} and params[8] == Decimal("50.00")
-        assert params[9:] == (None, "4in", True)
+        assert params[:6] == (ADMIN_ID, ids, PAGE_ID, "4in", None, ids)
+        assert params[6].obj == {"rectangles": [{"L": 10.0, "W": 5.0}]} and params[7] == Decimal("50.00")
+        assert params[8:] == (None, "4in", True)
 
     def test_the_outer_area_is_the_rectangles_measured(self, admin_client):
         outline = {"rectangles": [{"L": 10, "W": 5}, {"L": 2.5, "W": 3.3}, {"L": 0.333, "W": 1}]}
         with patch(PAGES, return_value=[PAGE_ROW]), patch(MEASUREMENTS, side_effect=measurements()) as run:
             admin_client.post(URL, json={"flag_ids": [str(A["id"]), str(B["id"])], "outer_dimensions": outline})
         params = next(call.args[1] for call in run.call_args_list if "bd_new AS" in call.args[0])
-        assert params[8] == Decimal("58.58")  # 50.00 + 8.25 + 0.33, each to the cent
+        assert params[7] == Decimal("58.58")  # 50.00 + 8.25 + 0.33, each to the cent
 
     def test_three_in_a_chain_bundle_though_the_ends_dont_touch(self, admin_client):
         with patch(PAGES, return_value=[PAGE_ROW]), patch(MEASUREMENTS, side_effect=measurements()):
             response = admin_client.post(URL, json={"flag_ids": [str(A["id"]), str(C["id"]), str(B["id"])],
                                                     "outer_dimensions": OUTLINE})
         assert response.status_code == 201
+
+    @pytest.mark.parametrize("first, second, stored", [(True, False, True), (False, True, True), (False, False, False)])
+    def test_assessable_and_non_assessable_flags_bundle_together(self, admin_client, first, second, stored):
+        page = ({**A, "surveyed_is_assessable": first}, {**B, "surveyed_is_assessable": second})
+        with patch(PAGES, return_value=[PAGE_ROW]), patch(MEASUREMENTS, side_effect=measurements(page)) as run:
+            response = admin_client.post(URL, json={"flag_ids": [str(A["id"]), str(B["id"])], "outer_dimensions": OUTLINE})
+        assert response.status_code == 201, response.text
+        sql, params = next(call.args for call in run.call_args_list if "bd_new AS" in call.args[0])
+        assert params[-1] is stored  # whether any was assessable
+        assert "(x.surveyed_thickness, x.pay_item_id) IS NOT DISTINCT FROM (%s::text, %s::uuid)" in " ".join(sql.split())
 
     def test_a_corner_quadrant_is_never_bundled_422(self, admin_client):
         quadrant = {**B, "shape": "corner_quadrant", "dimensions": {"H": 5.66, "C": 18, "R1": 12.58, "R2": 12, "A": 4.83, "B": 3.83}}
@@ -153,11 +163,10 @@ class TestBundle:
         ([1, 2], (A, {**B, "bundled": True}), "Flag 2 is already in a bundle"),
         ([1, 2], (A, {**B, "sketch_x": None}), "Flag 2 has no place on the page"),
         ([1, 2], (A, {**B, "surveyed_thickness": "7in"}),
-         "The flags differ in thickness, assessment or pay item: Flag 2 differ from Flag 1"),
-        ([1, 2, 3], (A, B, {**C, "surveyed_is_assessable": False}),
-         "The flags differ in thickness, assessment or pay item: Flag 3 differ from Flag 1"),
+         "Can't bundle: thickness differs on Flag 2 (from Flag 1)"),
+        ([1, 2, 3], (A, B, {**C, "pay_item_id": IDR_ID}), "Can't bundle: pay item differs on Flag 3 (from Flag 1)"),
         ([1, 3], (A, B, C), "Flag 3 doesn't abut the rest"),
-    ], ids=["one", "twice", "claimed", "bundled", "unplaced", "thickness", "assessment", "apart"])
+    ], ids=["one", "twice", "claimed", "bundled", "unplaced", "thickness", "pay item", "apart"])
     def test_flags_that_cant_be_bundled_are_400(self, admin_client, ids, page, detail):
         with patch(PAGES, return_value=[PAGE_ROW]), patch(MEASUREMENTS, side_effect=measurements(page)) as run:
             response = admin_client.post(URL, json={"flag_ids": [str(flag_id(n)) for n in ids],

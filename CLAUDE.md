@@ -976,8 +976,10 @@ Any change must follow these.
   measurement follows it through every write, invisibly while every measurement is solo. Bundles (and their rendering)
   come in Y3b-2 with the bundle route; until then none exists and no number changes.
   - **A bundle** is a measurement carrying a classification (`pay_item_id`, `surveyed_thickness`,
-    `surveyed_is_assessable`, its members'; NULL on a solo one, so "bundled" is `surveyed_is_assessable IS NOT NULL`),
-    shared by abutting flags of that classification on one page, each taking `area_share_fraction` of it (by
+    `surveyed_is_assessable`; NULL on a solo one, so "bundled" is `surveyed_is_assessable IS NOT NULL`),
+    shared by abutting flags of one pay item and thickness on one page. **Its flags needn't agree on assessment**: each
+    keeps its own, which is what the homeowner's reports read (the bundle's column only marks it as one, and holds whether
+    any was assessable when it was formed), and a change of assessment alone moves no flag in or out; each taking `area_share_fraction` of it (by
     `computed_quantity`, largest remainder, summing to 1.0000). Its `deductions` are its members' areas and subtracted
     features of 1 SF or more (`MIN_DEDUCTION_SF`; a feature by its override, else its area), each `{type, area_sf,
     source_flag_id, source_area_id | source_feature_id}`; smaller ones count nowhere on a bundle. **Frozen** once a member
@@ -996,7 +998,7 @@ Any change must follow these.
     deleted (`_RETIRE_DRAWINGS`), and a non-assessable area's or a feature's create, edit and delete (deductions resynced,
     the feature's old and new flag both). A flag's create and the Smart PIR import start it solo, as in Y3a. Admin
     unlock and delete of an IDR don't remesh. Deleting a pay item nulls it on flags and measurements alike.
-  - **The pick** (`join_target`): after a change of classification (a PATCH, or the flip), the page's flags are read
+  - **The pick** (`join_target`): after a change of pay item or thickness (a PATCH, or a flip that gives a pay item), the page's flags are read
     (`list_remesh_neighbours`) and the flag joins a bundle only when exactly one is open to it (live, unfrozen, its new
     classification, a member sharing an edge within 0.1 ft); none or several, it goes solo. **Only bundles are
     candidates**, never a neighbour's solo measurement: a classification change never forms a bundle (Y3b-2 lock).
@@ -1004,7 +1006,8 @@ Any change must follow these.
   brief is `Documents/ICID/slice-y3b-2-bundle-route-rendering.md`). Backend only: the UI is Y4.
   - **Forming one** (`POST /v1/pir-pages/{id}/measurements/bundle`, `form_bundle`): `{flag_ids, outer_dimensions:
     {rectangles: [{L, W}]}}`, 1 to 3 rectangles the OE measured. Two or more live, unclaimed flags of the page in solo
-    measurements, of one classification, in one chain of shared edges (`unconnected`, 0.1 ft); else a 400 naming the
+    measurements, of one pay item and thickness (`classification_problem`: the 400 says which differs, on which flags,
+    against what most have), in one chain of shared edges (`unconnected`, 0.1 ft); else a 400 naming the
     flag (409 when they changed meanwhile: the statement checks them again). The bundle is `component_rectangles`,
     `outer_area` the rectangles' sum (not the flags': a bundle is a re-measurement), `needs_remeasure` false, its
     deductions its flags' covers of 1 SF or more; each flag a share by its own area; their solo measurements retired.
@@ -1016,7 +1019,8 @@ Any change must follow these.
     `Measurement M1 (Flags 1-3)` (M-numbers per report, by each bundle's lowest flag label there; ranges by
     `flag_ranges`, a non-numeric PIR number breaking a run), a row of its flags' own areas (so Total stays their gross
     area), its rectangles, each deduction with its flag (when that flag is in the report), `Net`, and `This IDR: Flags
-    1, 3 = <SF>` when the report holds only some of its flags. Its flags' own areas aren't listed as pieces; what the
+    1, 3 = <SF>` when the report holds only some of its flags. Its flags' own areas aren't listed as pieces, but for its
+    non-assessable flags as one (`M1`, `Flags 2, 5` when only some are); what the
     bundle takes off them is in the `Adjustment to box 2`, so the panel agrees with box 2. A bundle is one page, so it
     never spans sheets.
   - **The Assessment Summary:** a row is `remeasure_pending` when a flag's measurement `needs_remeasure` (JSON: per site

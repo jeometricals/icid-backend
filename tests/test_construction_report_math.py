@@ -647,6 +647,19 @@ class TestBundles:
             ("M1", "Flags 1-2", Decimal("50"))]
         assert group.adjustment == Decimal("0")
 
+    @pytest.mark.parametrize("non", [{1, 3}, {2}], ids=["the first among them", "not the first"])
+    def test_a_bundle_of_both_lists_only_its_non_assessable_flags(self, non):
+        # Three 5 x 5 flags measured as 15 x 5: each takes a third, and only the assessable ones are assessed
+        flags = bundled([piece(n, assessable=n not in non, x=5 * n) for n in (1, 2, 3)], 3, [{"L": 15, "W": 5}])
+        measure = compute_measure(flags, RATES)
+        [group] = calc_groups(flags, measure, {f"flag:{flag['id']}": str(n) for n, flag in enumerate(flags, start=1)})
+        [listed] = group.non_assessable_rows
+        words = "Flags 1, 3" if len(non) == 2 else "Flag 2"
+        assert (listed.label, listed.terms, listed.sub_total) == ("M1", words, Decimal(25 * len(non)))
+        assert (group.total, group.non_assessable, group.assessable, group.adjustment) == (
+            Decimal("75"), Decimal(25 * len(non)), Decimal(75 - 25 * len(non)), Decimal("0"))
+        assert measure.estimated_sf == Decimal(75 - 25 * len(non))
+
     def test_solo_flags_print_no_bundle_lines(self):
         flags = [piece(1, x=0), piece(2, x=5)]
         lines = calc_lines(calc_groups(flags, compute_measure(flags, RATES),

@@ -4,7 +4,9 @@ geometry, existence or covers carries, so a flag's measurement follows it in the
 page's flags the remesh's Python picks a bundle to join from.
 
 A measurement is a bundle when it carries a classification (surveyed_is_assessable set, migration 062); a solo one
-(every flag's since Y3a) doesn't, and reads its flag's. A bundle with a claimed member is frozen: no flag joins it and no
+(every flag's since Y3a) doesn't, and reads its flag's. A bundle's flags share its thickness and pay item, not their
+assessment: its surveyed_is_assessable marks it as a bundle and says whether any flag was assessable when it was formed;
+each flag's own column is what counts. A bundle with a claimed member is frozen: no flag joins it and no
 writer changes its figures, so an approved IDR's quantities stand. Bundles are formed and broken up by their own routes
 (Slice Y3b-2: form_bundle, unbundle) and read with get_measurement.
 """
@@ -122,9 +124,8 @@ def snapshot_intent(event: str, reason: str, flags: str) -> str:
     Returns the SELECT, for a CTE named intent; no parameters.
     """
     return f"""SELECT x.id AS flag_id, '{event}'::text AS event, NULL::uuid AS target_id,
-                   x.surveyed_thickness AS new_thickness, x.surveyed_is_assessable AS new_assessable,
-                   x.pay_item_id AS new_pay_item, x.computed_quantity AS new_computed, x.shape AS new_shape,
-                   x.dimensions AS new_dims, '{reason}'::text AS reason
+                   x.surveyed_thickness AS new_thickness, x.pay_item_id AS new_pay_item,
+                   x.computed_quantity AS new_computed, x.shape AS new_shape, x.dimensions AS new_dims, '{reason}'::text AS reason
             FROM icid.flags x
             WHERE x.id IN ({flags})"""
 
@@ -134,9 +135,10 @@ def remesh_ctes(editor: str = "NULL::uuid", written: Optional[str] = None) -> st
     The remesh, as CTEs to follow a CTE named intent in the statement's WITH list. intent has a row per flag the
     statement changes (each once): flag_id, event (edit, flip, delete, undelete or covers), target_id (the bundle the
     remesh's Python picked for it to join, or NULL), the flag's classification, area, shape and dimensions after the
-    statement (new_thickness, new_assessable, new_pay_item, new_computed, new_shape, new_dims) and reason. It must
+    statement (new_thickness, new_pay_item, new_computed, new_shape, new_dims) and reason. It must
     list exactly the flags the statement's own write changes, by the same conditions, so both read one snapshot.
 
+    A flag is reclassified when its thickness or pay item changes; a change of assessment alone moves no measurement.
     What each flag does (rm_plan.action):
       * join: reclassified (edit, flip) with a target still a live, unfrozen bundle of its new classification with a
         live member on its page. It leaves its measurement (a solo one is retired) and takes a share of the target.
@@ -171,12 +173,12 @@ def remesh_ctes(editor: str = "NULL::uuid", written: Optional[str] = None) -> st
             SELECT {editor} AS uuid
         ),
         rm_mv AS MATERIALIZED (
-            SELECT i.flag_id, i.event, i.reason, i.new_thickness, i.new_assessable, i.new_pay_item, i.new_computed,
+            SELECT i.flag_id, i.event, i.reason, i.new_thickness, i.new_pay_item, i.new_computed,
                    i.new_shape, i.new_dims, x.measurement_id AS from_id, x.computed_quantity AS old_computed,
                    x.area_share_fraction AS old_share, x.pir_id, x.claimed_by_idr_id IS NOT NULL AS claimed,
                    src.surveyed_is_assessable IS NOT NULL AS from_bundled,
-                   (x.surveyed_thickness, x.surveyed_is_assessable, x.pay_item_id)
-                       IS DISTINCT FROM (i.new_thickness, i.new_assessable, i.new_pay_item) AS reclassified,
+                   (x.surveyed_thickness, x.pay_item_id)
+                       IS DISTINCT FROM (i.new_thickness, i.new_pay_item) AS reclassified,
                    tgt.measurement_id AS target_id
             FROM intent i
             JOIN icid.flags x ON x.id = i.flag_id
@@ -184,8 +186,8 @@ def remesh_ctes(editor: str = "NULL::uuid", written: Optional[str] = None) -> st
             LEFT JOIN icid.flag_measurements tgt
                    ON tgt.measurement_id = i.target_id AND tgt.measurement_id <> x.measurement_id
                   AND tgt.retired_at IS NULL AND tgt.surveyed_is_assessable IS NOT NULL
-                  AND (tgt.surveyed_thickness, tgt.surveyed_is_assessable, tgt.pay_item_id)
-                      IS NOT DISTINCT FROM (i.new_thickness, i.new_assessable, i.new_pay_item)
+                  AND (tgt.surveyed_thickness, tgt.pay_item_id)
+                      IS NOT DISTINCT FROM (i.new_thickness, i.new_pay_item)
                   AND NOT {_HAS_CLAIMED.format(id="tgt.measurement_id")}
                   AND EXISTS (SELECT 1 FROM icid.flags n WHERE n.measurement_id = tgt.measurement_id
                               AND n.deleted_at IS NULL AND n.pir_page_id = x.pir_page_id)
@@ -372,7 +374,7 @@ REASON_BUNDLE = "bundle formed"
 REASON_UNBUNDLE = "bundle broken up"
 
 
-def form_bundle(pir_page_id: UUID, flag_ids: list[UUID], classification: tuple[Any, Any, Any],
+def form_bundle(pir_page_id: UUID, flag_ids: list[UUID], classification: tuple[Any, Any], any_assessable: bool,
                 rectangles: list[dict[str, Any]], outer_area: Decimal, editor_uuid: UUID) -> Optional[list[dict[str, Any]]]:
     """
     Bundle flags into one measurement, in one statement (Slice Y3b-2): a new measurement of the outer dimensions measured
@@ -380,11 +382,11 @@ def form_bundle(pir_page_id: UUID, flag_ids: list[UUID], classification: tuple[A
     deductions their covers of MIN_DEDUCTION_SF or more; the flags take it, shared by area (_shares_ctes); their solo
     measurements are retired; every move is a measurement_edits row by the editor. Writes nothing unless every flag is
     still live, on the page, unclaimed, in a live solo measurement and of the classification given.
-    Takes the page's id, the flags' ids (each once), their classification (thickness, assessable, pay item id), the
-    rectangles ([{L, W}], 1 to 3), their total area and the editing user's uuid.
+    Takes the page's id, the flags' ids (each once), their classification (thickness, pay item id), whether
+    any is assessable, the rectangles ([{L, W}], 1 to 3), their total area and the editing user's uuid.
     Returns [{measurement_id}] for the bundle formed, [] when the flags changed meanwhile, or None on failure.
     """
-    thickness, assessable, pay_item = classification
+    thickness, pay_item = classification
     sql = f"""
         WITH bd_editor AS (
             SELECT %s::uuid AS uuid
@@ -396,8 +398,8 @@ def form_bundle(pir_page_id: UUID, flag_ids: list[UUID], classification: tuple[A
             JOIN icid.flag_measurements src ON src.measurement_id = x.measurement_id
             WHERE x.id = ANY(%s::uuid[]) AND x.pir_page_id = %s AND x.deleted_at IS NULL
               AND x.claimed_by_idr_id IS NULL AND src.surveyed_is_assessable IS NULL AND src.retired_at IS NULL
-              AND (x.surveyed_thickness, x.surveyed_is_assessable, x.pay_item_id)
-                  IS NOT DISTINCT FROM (%s::text, %s::boolean, %s::uuid)
+              AND (x.surveyed_thickness, x.pay_item_id)
+                  IS NOT DISTINCT FROM (%s::text, %s::uuid)
         ),
         bd_ok AS MATERIALIZED (
             SELECT gen_random_uuid() AS measurement_id, (array_agg(pir_id))[1] AS pir_id
@@ -454,8 +456,8 @@ def form_bundle(pir_page_id: UUID, flag_ids: list[UUID], classification: tuple[A
         CROSS JOIN (SELECT count(*) FROM bd_edits) AS edits;
     """
     ids = list(flag_ids)
-    params = (editor_uuid, ids, pir_page_id, thickness, assessable, pay_item, ids, Jsonb({"rectangles": rectangles}),
-              outer_area, pay_item, thickness, assessable)
+    params = (editor_uuid, ids, pir_page_id, thickness, pay_item, ids, Jsonb({"rectangles": rectangles}),
+              outer_area, pay_item, thickness, any_assessable)
     return run_query(sql, params)
 
 

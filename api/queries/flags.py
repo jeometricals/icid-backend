@@ -281,8 +281,8 @@ def update_flag(flag_id: UUID, data: dict[str, Any], computed_area: Decimal, edi
         f"""
         WITH intent AS (
             SELECT flag.id AS flag_id, 'edit'::text AS event, %s::uuid AS target_id, %s::text AS new_thickness,
-                   %s::boolean AS new_assessable, %s::uuid AS new_pay_item, %s::numeric AS new_computed,
-                   %s::text AS new_shape, %s::jsonb AS new_dims, '{REASON_EDIT}'::text AS reason
+                   %s::uuid AS new_pay_item, %s::numeric AS new_computed, %s::text AS new_shape,
+                   %s::jsonb AS new_dims, '{REASON_EDIT}'::text AS reason
             FROM icid.flags flag
             JOIN icid.pirs pir ON pir.id = flag.pir_id
             JOIN icid.properties p ON p.id = pir.property_id
@@ -321,7 +321,7 @@ def update_flag(flag_id: UUID, data: dict[str, Any], computed_area: Decimal, edi
         + "\n        CROSS JOIN (SELECT count(*) FROM edits) AS edits_written;"
     )
     dimensions = data.get("dimensions")
-    intent = (target_id, data.get("surveyed_thickness"), data.get("surveyed_is_assessable"), data.get("pay_item_id"),
+    intent = (target_id, data.get("surveyed_thickness"), data.get("pay_item_id"),
               computed_area, data.get("shape"), None if dimensions is None else Jsonb(dimensions), flag_id,
               data.get("pay_item_id"), data.get("pay_item_id"))
     params = (*intent, editor_uuid, *_values(data), computed_area, flag_id, data.get("pay_item_id"),

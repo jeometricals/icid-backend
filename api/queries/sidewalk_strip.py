@@ -44,7 +44,7 @@ def set_sidewalk_strip(pir_page_id: UUID, points: list[dict[str, float]], set_by
         ),
         intent AS (
             SELECT f.id AS flag_id, 'flip'::text AS event, t.target_id, f.surveyed_thickness AS new_thickness,
-                   false AS new_assessable, COALESCE(f.pay_item_id, t.pay_item_id) AS new_pay_item,
+                   COALESCE(f.pay_item_id, t.pay_item_id) AS new_pay_item,
                    f.computed_quantity AS new_computed,
                    f.shape AS new_shape, f.dimensions AS new_dims, '{REASON_FLIP}'::text AS reason
             FROM strip
