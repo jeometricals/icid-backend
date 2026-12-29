@@ -112,15 +112,15 @@ def put_sidewalk_strip(
                     defaults[thickness] = default_pay_item_id(page["project_id"], thickness)
                 if defaults[thickness] is not None:
                     pay_items[flag["id"]] = defaults[thickness]
-        # Each flag flipped is reclassified: the bundle it joins, if exactly one is open to it (Slice Y3b-1)
+    if pay_items:
+        # A flag given a pay item is reclassified: the bundle it joins, if exactly one is open to it (Slice Y3b-1). The
+        # flip alone moves no flag: a bundle holds assessable and non-assessable flags
         neighbours = list_remesh_neighbours(pir_page_id)
         if neighbours is None:
             raise HTTPException(status_code=500, detail="Failed to read the page's flags")
         moving = frozenset(to_flip)
-        flipping = [flag for flag in outside if flag["id"] in moving]
-        targets = {flag["id"]: join_target({**flag, "surveyed_is_assessable": False,
-                                            "pay_item_id": flag["pay_item_id"] or pay_items.get(flag["id"])},
-                                           neighbours, moving - {flag["id"]})
+        flipping = [flag for flag in outside if flag["id"] in pay_items]
+        targets = {flag["id"]: join_target({**flag, "pay_item_id": pay_items[flag["id"]]}, neighbours, moving - {flag["id"]})
                    for flag in flipping}
 
     row = set_sidewalk_strip(pir_page_id, raw, user.uuid, to_flip, targets, pay_items)

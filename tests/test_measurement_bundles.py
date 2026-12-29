@@ -23,7 +23,7 @@ from api.queries.non_assessable_areas import create_area, soft_delete_area, upda
 from api.queries.pir_import import import_pir_drawings
 from api.queries.pir_pages import delete_pages_for_pir, replace_pages
 from api.queries.sidewalk_strip import set_sidewalk_strip
-from api.services.measurement_bundles import classification, join_target, unconnected
+from api.services.measurement_bundles import classification, classification_problem, join_target, unconnected
 from tests.conftest import ADMIN_USER_ROW
 
 # ---------------------------------------------------------------------------
@@ -90,10 +90,14 @@ class TestJoinTarget:
         page = [ME, neighbour(2, 480, BUNDLE, frozen=True)]
         assert join_target(me_as(), page) is None
 
-    @pytest.mark.parametrize("change", [{"thickness": "7in"}, {"assessable": False}, {"pay_item": PAY_ITEM}])
+    @pytest.mark.parametrize("change", [{"thickness": "7in"}, {"pay_item": PAY_ITEM}])
     def test_another_classification_is_no_candidate(self, change):
         page = [ME, neighbour(2, 480, BUNDLE, **change)]
         assert join_target(me_as(), page) is None
+
+    def test_a_bundle_of_the_other_assessment_is_a_candidate(self):
+        page = [ME, neighbour(2, 480, BUNDLE, assessable=False)]
+        assert join_target(me_as(), page) == BUNDLE
 
     def test_the_pay_item_is_matched_whatever_its_type(self):
         page = [ME, neighbour(2, 480, BUNDLE, pay_item=PAY_ITEM)]
@@ -117,9 +121,32 @@ class TestJoinTarget:
         assert join_target(me_as(), [{**ME, "scale_px_per_ft": None}, neighbour(2, 480, BUNDLE)]) is None
         assert join_target(me_as(), [neighbour(2, 480, BUNDLE)]) is None
 
-    def test_classification_is_thickness_assessment_and_pay_item(self):
+    def test_classification_is_thickness_and_pay_item(self):
         assert classification({"surveyed_thickness": "4in", "surveyed_is_assessable": True, "pay_item_id": PAY_ITEM}) \
-            == ("4in", True, str(PAY_ITEM))
+            == ("4in", str(PAY_ITEM))
+
+
+def surveyed(n: int, thickness: str = "4in", pay_item=PAY_ITEM, assessable: bool = True) -> dict:
+    """The nth flag, as far as its classification goes."""
+    return {"display_order": n, "surveyed_thickness": thickness, "pay_item_id": pay_item,
+            "surveyed_is_assessable": assessable}
+
+
+class TestClassificationProblem:
+    def test_assessment_alone_is_no_problem(self):
+        assert classification_problem([surveyed(1), surveyed(2, assessable=False), surveyed(3)]) is None
+
+    @pytest.mark.parametrize("flags, message", [
+        ([surveyed(1), surveyed(2, thickness="7in")], "Can't bundle: thickness differs on Flag 2 (from Flag 1)"),
+        ([surveyed(1), surveyed(5, pay_item=None), surveyed(3, pay_item=ADMIN_ID), surveyed(4)],
+         "Can't bundle: pay item differs on Flags 3, 5 (from Flag 1)"),
+        ([surveyed(1), surveyed(2, pay_item=None), surveyed(3, thickness="7in")],
+         "Can't bundle: pay item differs on Flag 2 (from Flag 1); thickness differs on Flag 3 (from Flag 1)"),
+        # The first flag selected is the odd one: it is named, not all the others
+        ([surveyed(1, pay_item=None), surveyed(2), surveyed(3)], "Can't bundle: pay item differs on Flag 1 (from Flag 2)"),
+    ], ids=["thickness", "pay item", "both", "the first"])
+    def test_it_says_what_differs_and_on_which_flags(self, flags, message):
+        assert classification_problem(flags) == message
 
 
 def one_line(sql: str) -> str:
@@ -137,11 +164,16 @@ class TestRemeshRules:
                 "WHEN mv.event = 'delete' AND mv.from_bundled AND NOT mv.claimed THEN 'fresh' "
                 "WHEN mv.event = 'undelete' AND mv.from_bundled THEN 'fresh' ELSE 'stay' END") in REMESH
 
+    def test_a_change_of_assessment_alone_reclassifies_nothing(self):
+        """So a flag toggled, or flipped by the strip, stays in its bundle: a bundle holds both."""
+        assert ("(x.surveyed_thickness, x.pay_item_id) IS DISTINCT FROM (i.new_thickness, i.new_pay_item) "
+                "AS reclassified") in REMESH
+
     def test_the_pick_is_checked_again_in_the_statement(self):
         """Still a live bundle of the flag's new classification, no member claimed, a live member on its page."""
         assert "tgt.retired_at IS NULL AND tgt.surveyed_is_assessable IS NOT NULL" in REMESH
-        assert ("(tgt.surveyed_thickness, tgt.surveyed_is_assessable, tgt.pay_item_id) IS NOT DISTINCT FROM "
-                "(i.new_thickness, i.new_assessable, i.new_pay_item)") in REMESH
+        assert ("(tgt.surveyed_thickness, tgt.pay_item_id) IS NOT DISTINCT FROM "
+                "(i.new_thickness, i.new_pay_item)") in REMESH
         assert ("NOT EXISTS (SELECT 1 FROM icid.flags c WHERE c.measurement_id = tgt.measurement_id "
                 "AND c.claimed_by_idr_id IS NOT NULL)") in REMESH
         assert "n.deleted_at IS NULL AND n.pir_page_id = x.pir_page_id" in REMESH
@@ -315,7 +347,7 @@ class TestBundleStatements:
         return one_line(run.call_args.args[0]), run.call_args.args[1]
 
     def test_forming_checks_every_flag_again_and_writes_it_all_at_once(self):
-        sql, params = self.statement(lambda: form_bundle(PAGE_ID, [flag_id(1), flag_id(2)], ("4in", True, None),
+        sql, params = self.statement(lambda: form_bundle(PAGE_ID, [flag_id(1), flag_id(2)], ("4in", None), True,
                                                          [{"L": 10, "W": 5}], Decimal("50.00"), ADMIN_ID))
         assert ("WHERE x.id = ANY(%s::uuid[]) AND x.pir_page_id = %s AND x.deleted_at IS NULL AND x.claimed_by_idr_id "
                 "IS NULL AND src.surveyed_is_assessable IS NULL AND src.retired_at IS NULL") in sql
@@ -324,11 +356,11 @@ class TestBundleStatements:
         assert "c.area_sf >= 1" in sql and "ORDER BY c.flag_id::text, c.kind, c.source_id::text" in sql
         assert "SET measurement_id = s.measurement_id, area_share_fraction = s.share FROM rm_shares s" in sql
         assert "SET retired_at = now()" in sql and "'bundle formed'" in sql
-        assert params[0] == ADMIN_ID and params[7].obj == {"rectangles": [{"L": 10, "W": 5}]}
-        assert params[8] == Decimal("50.00") and params[9:] == (None, "4in", True)
+        assert params[0] == ADMIN_ID and params[6].obj == {"rectangles": [{"L": 10, "W": 5}]}
+        assert params[7] == Decimal("50.00") and params[8:] == (None, "4in", True)
 
     def test_forming_takes_no_needs_remeasure(self):
-        sql, _ = self.statement(lambda: form_bundle(PAGE_ID, [flag_id(1)], ("4in", True, None), [], Decimal(0), ADMIN_ID))
+        sql, _ = self.statement(lambda: form_bundle(PAGE_ID, [flag_id(1)], ("4in", None), True, [], Decimal(0), ADMIN_ID))
         assert "needs_remeasure" not in sql  # the column's default, false: the OE just measured it
 
     def test_breaking_up_gives_each_member_its_own_and_retires_the_bundle_as_it_stood(self):

@@ -72,7 +72,7 @@ ON_PROJECT = [{"?column?": 1}]
 AREA = len(_WRITABLE)
 CREATOR = AREA + 1
 # Where an update's writable values start: after the remesh's intent (10 values) and its editor (Slice Y3b-1)
-UPDATE_OFFSET = 11
+UPDATE_OFFSET = 10
 
 
 def written(run, call: int = -1) -> dict:
@@ -460,8 +460,8 @@ class TestUpdateFlag:
         assert "JOIN rm_m fm ON fm.measurement_id = f.measurement_id" in one_line
         assert "measurement_id = rf.measurement_id, area_share_fraction = rf.share" in one_line
         # the intent: no bundle to join, the new area, shape and dimensions; then the editor
-        assert params[0] is None and params[4] == Decimal("24.00") and params[5] == "rectangle"
-        assert params[6].obj == {"L": 6.0, "W": 4.0} and params[10] == ADMIN_USER_ROW["uuid"]
+        assert params[0] is None and params[3] == Decimal("24.00") and params[4] == "rectangle"
+        assert params[5].obj == {"L": 6.0, "W": 4.0} and params[9] == ADMIN_USER_ROW["uuid"]
         assert written(run)["computed_quantity"] == Decimal("24.00")
 
     def test_a_pay_item_of_another_project_is_400(self, admin_client):
@@ -735,10 +735,18 @@ class TestRemesh:
         read.assert_not_called()
         assert run.call_args.args[1][0] is None
 
-    def test_a_failed_read_is_500_and_writes_nothing(self, admin_client):
-        with patch(FLAGS, side_effect=[[self.PLACED]]) as run, patch(MEASUREMENTS, return_value=None):
+    def test_a_change_of_assessment_alone_reads_nothing(self, admin_client):
+        """A bundle holds assessable and non-assessable flags, so the flag stays where it is."""
+        with patch(FLAGS, side_effect=[[self.PLACED], [FLAG_ROW]]) as run, patch(MEASUREMENTS) as read:
             response = admin_client.patch(URL, json={"pay_item_id": None, "surveyed_is_assessable": False,
                                                      "surveyed_non_assessable_reason": "tree"})
+        assert response.status_code == 200
+        read.assert_not_called()
+        assert run.call_args.args[1][0] is None
+
+    def test_a_failed_read_is_500_and_writes_nothing(self, admin_client):
+        with patch(FLAGS, side_effect=[[self.PLACED]]) as run, patch(MEASUREMENTS, return_value=None):
+            response = admin_client.patch(URL, json={"surveyed_thickness": "7in"})
         assert (response.status_code, response.json()["detail"]) == (500, "Failed to read the page's flags")
         assert run.call_count == 1
 

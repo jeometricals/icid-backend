@@ -112,16 +112,16 @@ class TestDraw:
         assert response.json()["message"] == "Sidewalk strip saved; 0 flags marked non-assessable"
         assert run.call_args.args[1][3] == []
 
-    def test_a_flipped_flag_joins_the_one_bundle_open_to_it(self, admin_client):
-        """Slice Y3b-1: the flip reclassifies it, so the page's flags are read for the one bundle it joins, which goes
-        to the statement (it checks the pick again)."""
+    def test_a_flipped_flag_given_a_pay_item_joins_the_one_bundle_open_to_it(self, admin_client):
+        """Slice Y3b-1: the pay item reclassifies it, so the page's flags are read for the one bundle it joins, which
+        goes to the statement (it checks the pick again). The flip alone moves no flag (first test: nothing read)."""
         outside = {**OUTSIDE, "surveyed_thickness": "4in", "pay_item_id": None}
         me = {**outside, "measurement_id": UUID("a1000000-0000-4000-8000-000000000003"), "scale_px_per_ft": Decimal("16"),
               "bundled": False, "frozen": False}
-        bundle = {**flag_row(6, 780, 300, assessable=False), "surveyed_thickness": "4in", "pay_item_id": None,
+        bundle = {**flag_row(6, 780, 300, assessable=False), "surveyed_thickness": "4in", "pay_item_id": AAS,
                   "measurement_id": BUNDLE_ID, "scale_px_per_ft": Decimal("16"), "bundled": True, "frozen": False}
         with patch(PAGES, return_value=[PAGE_ROW]), patch(FLAGS, return_value=[INSIDE, outside]), \
-                patch(MEASUREMENTS, return_value=[me, bundle]) as read, patch(CONTRACT, return_value=[]), \
+                patch(MEASUREMENTS, return_value=[me, bundle]) as read, patch(CONTRACT, return_value=[AAS_ROW]), \
                 patch(STRIPS, return_value=[strip_row()]) as run:
             response = admin_client.put(URL, json={"points": STRIP})
         assert response.status_code == 200
@@ -159,8 +159,8 @@ class TestDraw:
         read.assert_not_called()
 
     def test_a_failed_read_of_the_page_for_the_remesh_is_500(self, admin_client):
-        with patch(PAGES, return_value=[PAGE_ROW]), patch(FLAGS, return_value=PAGE_FLAGS), \
-                patch(MEASUREMENTS, return_value=None), patch(STRIPS) as run:
+        with patch(PAGES, return_value=[PAGE_ROW]), patch(FLAGS, return_value=[{**OUTSIDE, "pay_item_id": None}]), \
+                patch(CONTRACT, return_value=[AAS_ROW]), patch(MEASUREMENTS, return_value=None), patch(STRIPS) as run:
             assert admin_client.put(URL, json={"points": STRIP}).status_code == 500
         run.assert_not_called()
 

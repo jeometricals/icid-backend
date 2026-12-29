@@ -610,7 +610,7 @@ same statement). Every reader of a flag's quantity reads it through the measurem
 area_share_fraction, 2) - (a solo measurement only) the flag's areas - its subtracted features, 0))`, which for a solo
 measurement is the net of before.
 
-A **bundle** (Slice Y3b, migration 062) measures several abutting flags of one classification on one page, which it
+A **bundle** (Slice Y3b, migration 062) measures several abutting flags of one pay item and thickness, assessable or not, on one page, which it
 carries (`pay_item_id`, `surveyed_thickness`, `surveyed_is_assessable`: NULL on a solo measurement, so set exactly on a
 bundle); each member takes `flags.area_share_fraction` of it, by `computed_quantity`, summing to 1.0000. Its
 `deductions` are its members' non-assessable areas and subtracted features of 1 SF or more, `[{type: non_ass_area |
@@ -633,7 +633,7 @@ Bundles are formed by Y3b-2's bundle route; until then every measurement is solo
 | `updated_by` | UUID | FK → users, ON DELETE SET NULL: the editor of the last flag PATCH that changed its shape, dimensions or area, or of the write that last remeshed it |
 | `pay_item_id` | UUID | FK → `contract_items.contract_item_id`, ON DELETE SET NULL (migration 062): a bundle's pay item; NULL on a solo measurement |
 | `surveyed_thickness` | TEXT | A bundle's thickness (`4in`, `7in`, `7in_as_4in`); NULL on a solo measurement. Set exactly with `surveyed_is_assessable`, and a solo measurement has no pay item (`chk_flag_measurements_classification`) |
-| `surveyed_is_assessable` | BOOLEAN | A bundle's assessment; NULL on a solo measurement: set means bundled |
+| `surveyed_is_assessable` | BOOLEAN | Set means bundled; NULL on a solo measurement. Whether any of the bundle's flags was assessable when it was formed: its flags needn't agree, and each one's own column is what counts |
 | `retired_at` | TIMESTAMPTZ | When a bundle's last member left (and a solo measurement whose flag joined a bundle); rows are never deleted |
 
 `outer_shape` also takes `component_rectangles` (062): `outer_dimensions` `{"rectangles": [{"L", "W"}, ...]}`, 1 to 3

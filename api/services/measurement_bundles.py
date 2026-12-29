@@ -1,5 +1,5 @@
 """
-Which bundle a reclassified flag joins (Slice Y3b-1): the remesh's Python half. The statement that changes the flag
+What a bundle's members share, and which bundle a reclassified flag joins (Slice Y3b-1): the remesh's Python half. The statement that changes the flag
 re-checks the pick (api/queries/flag_measurements.py, remesh_ctes) and falls back when it no longer holds.
 
 A flag joins a bundle only when exactly one is open to it: a live, unfrozen bundle on its page, of its new
@@ -16,14 +16,43 @@ from api.services.construction_slabs import abut
 from api.services.corner_quadrant import CORNER_QUADRANT
 
 
-def classification(flag: dict[str, Any]) -> tuple[Any, Any, Optional[str]]:
+def classification(flag: dict[str, Any]) -> tuple[Any, Optional[str]]:
     """
-    A flag's classification, as a bundle's members share it.
-    Takes the flag (surveyed_thickness, surveyed_is_assessable, pay_item_id).
-    Returns (thickness, assessable, pay item id as text or None).
+    A flag's classification, as a bundle's members share it: assessable and non-assessable flags bundle together, each
+    keeping its own assessment.
+    Takes the flag (surveyed_thickness, pay_item_id).
+    Returns (thickness, pay item id as text or None).
     """
     pay_item = flag.get("pay_item_id")
-    return flag.get("surveyed_thickness"), flag.get("surveyed_is_assessable"), None if pay_item is None else str(pay_item)
+    return flag.get("surveyed_thickness"), None if pay_item is None else str(pay_item)
+
+
+def _names(flags: list[dict[str, Any]]) -> str:
+    """
+    Flags by their numbers on the PIR, in order.
+    Takes the flags (display_order).
+    Returns "Flag 2" or "Flags 2, 5".
+    """
+    numbers = sorted(flag["display_order"] for flag in flags)
+    return f"Flag{'' if len(numbers) == 1 else 's'} {', '.join(str(number) for number in numbers)}"
+
+
+def classification_problem(flags: list[dict[str, Any]]) -> Optional[str]:
+    """
+    What keeps flags from sharing a bundle's classification: for the pay item, then the thickness, the flags that differ
+    from the one most of the flags have (from the first flag's on a tie).
+    Takes the flags (display_order, surveyed_thickness, pay_item_id).
+    Returns "Can't bundle: pay item differs on Flags 3, 5 (from Flag 1)", both joined by "; " when both differ; None
+    when they share it.
+    """
+    found = []
+    for name, index in (("pay item", 1), ("thickness", 0)):
+        values = [classification(flag)[index] for flag in flags]
+        common = max(values, key=values.count)  # the first of the most common
+        odd = [flag for flag, value in zip(flags, values) if value != common]
+        if odd:
+            found.append(f"{name} differs on {_names(odd)} (from {_names([flags[values.index(common)]])})")
+    return f"Can't bundle: {'; '.join(found)}" if found else None
 
 
 def _outline_ft(flag: dict[str, Any], scale: float) -> list[Point]:

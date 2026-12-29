@@ -17,7 +17,7 @@ from api.schemas.flag_measurement import BundleIn, MeasurementOut, MeasurementPa
 from api.services.auth import current_user, measurement_member, no_demo_pir_writes, pir_page_member
 from api.services.construction_sketch import placed_outline
 from api.services.corner_quadrant import CORNER_QUADRANT, NOT_BUNDLED_MESSAGE
-from api.services.measurement_bundles import classification, unconnected
+from api.services.measurement_bundles import classification_problem, unconnected
 from api.v1._shared import PAGE_CHAIN, PAGE_DELETED, refuse_deleted_chain, require_roles
 
 # Measurement bundles (Slice Y3b-2): forming one on a page, and reading and breaking up one by id
@@ -115,7 +115,7 @@ def _refuse_unless_changeable(found: dict[str, Any], new_outline: bool) -> None:
 def bundle_flags(pir_page_id: UUID, body: BundleIn, page: dict = Depends(_page_writer),
                  user: UserOut = Depends(current_user)) -> MeasurementResponse:
     """
-    Bundle a page's flags into one measurement (Slice Y3b-2): two or more live, unclaimed flags in solo measurements, of one thickness, assessment and pay item, sharing edges in one chain (within 0.1 ft). The measurement is the outline the OE measured (1 to 3 rectangles, outer_area their sum, needs_remeasure false), its deductions the flags' areas and subtracted features of 1 SF or more; each flag takes a share by its own area. In one statement, which checks the flags again. For an OE or RE on the project, or an admin; not a demo user.
+    Bundle a page's flags into one measurement (Slice Y3b-2): two or more live, unclaimed flags in solo measurements, of one thickness and pay item (assessable and non-assessable ones together, each keeping its own assessment), sharing edges in one chain (within 0.1 ft). The measurement is the outline the OE measured (1 to 3 rectangles, outer_area their sum, needs_remeasure false), its deductions the flags' areas and subtracted features of 1 SF or more; each flag takes a share by its own area. In one statement, which checks the flags again. For an OE or RE on the project, or an admin; not a demo user.
     Takes the page's id as a path parameter, the flags' ids and the outline in the body, the page (loaded by _page_writer) and the user.
     Returns a MeasurementResponse (201) with the bundle and its members; raises 400 for a flag that can't be bundled (each case named) or a page that is deleted or has no scale, 403 for a demo user or a user without the role, 404 for an unknown page, 409 when the flags changed meanwhile and 422 for a malformed body, a corner-quadrant flag (Slice Y5: never bundled) or an existing one (pilot sweep #3: never billed).
     """
@@ -155,19 +155,17 @@ def bundle_flags(pir_page_id: UUID, body: BundleIn, page: dict = Depends(_page_w
             raise HTTPException(status_code=400, detail=f"{_name(flag)} is already in a bundle")
         if not placed_outline(flag, float(page["scale_px_per_ft"])):
             raise HTTPException(status_code=400, detail=f"{_name(flag)} has no place on the page")
-    first = classification(flags[0])
-    odd = [flag for flag in flags if classification(flag) != first]
-    if odd:
-        raise HTTPException(status_code=400, detail="The flags differ in thickness, assessment or pay item: "
-                                                    + ", ".join(_name(flag) for flag in odd) + f" differ from {_name(flags[0])}")
+    problem = classification_problem(flags)
+    if problem:
+        raise HTTPException(status_code=400, detail=problem)
     apart = unconnected(flags, float(page["scale_px_per_ft"]))
     if apart:
         raise HTTPException(status_code=400, detail=", ".join(_name(flag) for flag in apart)
                             + (" doesn't" if len(apart) == 1 else " don't") + " abut the rest")
 
     rectangles = [rectangle.model_dump() for rectangle in body.outer_dimensions.rectangles]
-    rows = form_bundle(pir_page_id, ids, (flags[0]["surveyed_thickness"], flags[0]["surveyed_is_assessable"],
-                                          flags[0]["pay_item_id"]), rectangles, outer_area(rectangles), user.uuid)
+    rows = form_bundle(pir_page_id, ids, (flags[0]["surveyed_thickness"], flags[0]["pay_item_id"]),
+                       any(flag["surveyed_is_assessable"] for flag in flags), rectangles, outer_area(rectangles), user.uuid)
     if rows is None:
         raise HTTPException(status_code=500, detail="Failed to form the bundle")
     if not rows:
