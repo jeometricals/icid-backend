@@ -98,13 +98,13 @@ def list_remesh_neighbours(pir_page_id: UUID) -> Optional[list[dict[str, Any]]]:
     that is a bundle and whether a member of it is claimed.
     Takes the page's id.
     Returns [{id, display_order, measurement_id, shape, dimensions, sketch_x, sketch_y, rotation, surveyed_thickness,
-    surveyed_is_assessable, pay_item_id, claimed_by_idr_id, is_existing, claimed_by_idr_number, scale_px_per_ft, bundled,
+    surveyed_is_assessable, pay_item_id, claimed_by_idr_id, is_existing, is_tree, claimed_by_idr_number, scale_px_per_ft, bundled,
     frozen}],
     or None on failure.
     """
     sql = f"""
         SELECT f.id, f.display_order, f.measurement_id, f.shape, f.dimensions, f.sketch_x, f.sketch_y, f.rotation,
-               f.surveyed_thickness, f.surveyed_is_assessable, f.pay_item_id, f.claimed_by_idr_id, f.is_existing,
+               f.surveyed_thickness, f.surveyed_is_assessable, f.pay_item_id, f.claimed_by_idr_id, f.is_existing, f.is_tree,
                (SELECT i.idr_number FROM icid.idrs i WHERE i.idr_id = f.claimed_by_idr_id) AS claimed_by_idr_number,
                pg.scale_px_per_ft, {BUNDLED} AS bundled, {_HAS_CLAIMED.format(id="f.measurement_id")} AS frozen
         FROM icid.flags f
@@ -533,7 +533,7 @@ def get_measurement(measurement_id: UUID) -> Optional[dict[str, Any]]:
     and quantities (FLAG_QUANTITY), live or deleted.
     Takes the measurement's id.
     Returns the measurement dict (members a list of {flag_id, display_order, pir_page_id, area_share_fraction,
-    computed_quantity, quantity, claimed_by_idr_id, deleted_at}), or None if none matches.
+    computed_quantity, original_dimensions (None for a flag from before migration 067), quantity, claimed_by_idr_id, deleted_at}), or None if none matches.
     """
     # api.queries.flags reads this module's remesh, so its quantity SQL is imported when this runs
     from api.queries.flags import FLAG_QUANTITY, QUANTITY_LATERALS
@@ -549,6 +549,7 @@ def get_measurement(measurement_id: UUID) -> Optional[dict[str, Any]]:
                    SELECT jsonb_agg(jsonb_build_object(
                        'flag_id', f.id, 'display_order', f.display_order, 'pir_page_id', f.pir_page_id,
                        'area_share_fraction', f.area_share_fraction, 'computed_quantity', f.computed_quantity,
+                       'original_dimensions', f.original_dimensions,
                        'quantity', {FLAG_QUANTITY}, 'claimed_by_idr_id', f.claimed_by_idr_id,
                        'deleted_at', f.deleted_at) ORDER BY f.display_order, f.created_at)
                    FROM icid.flags f{QUANTITY_LATERALS}

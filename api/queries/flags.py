@@ -6,7 +6,7 @@ from psycopg.types.json import Jsonb
 
 from api.db.runner import run_query
 from api.queries._shared import PAY_ITEM_OF_PROJECT, placeholders, write_values
-from api.queries.flag_edits import flag_edit_rows_cte
+from api.queries.flag_edits import EDITED_FIELDS, flag_edit_rows_cte
 from api.queries.flag_measurements import (
     REASON_DELETE,
     REASON_EDIT,
@@ -79,6 +79,10 @@ FLAG_AMOUNT = f"""(CASE {FLAG_UNIT}
                 WHEN 'CY' THEN {FLAG_QUANTITY} * (CASE f.surveyed_thickness WHEN '7in' THEN 7 ELSE 4 END) / 324
                 WHEN 'EA' THEN 1
             END)"""
+# Whether a flag (f) can count for the contractor at all: not sidewalk that stays (pilot sweep #3), not a tree, and, if
+# it was added in the field, confirmed by an OE, an RE or an admin (Simplified Smart PIR). The one rule for an IDR's
+# scope, in flight, Progress, Pay Items Reported and an approval's claims.
+BILLABLE_FLAG = "NOT f.is_existing AND NOT f.is_tree AND (NOT f.added_in_field OR f.added_flag_confirmed)"
 # A flag as every function here returns it: its own columns, its PIR's property and project, its non-assessable areas
 # and subtracted features, what counts as its quantity, and whether its page, PIR and property are deleted (what the
 # routes check before a write). Read from a row source named f (the table, or a CTE of rows just written).
@@ -98,7 +102,11 @@ _FLAG_COLUMNS = (
             (f.reported_quantity IS NOT NULL) AS is_overridden,
             f.quantity_delta_reason, f.created_at, f.updated_at, f.created_by, f.deleted_at, f.deleted_by,
             f.claimed_by_idr_id, f.constructed_on, f.measurement_id, fm.surveyed_is_assessable IS NOT NULL AS bundled,
-            f.is_existing,
+            f.is_existing, f.is_tree, f.classification, f.original_dimensions, f.added_by_role, f.added_flag_confirmed,
+            f.is_assessable_override, f.is_assessable_override_reason, f.is_assessable_override_by,
+            f.is_assessable_override_at, f.assessable_before_override, f.non_assessable_reason_before_override,
+            (SELECT NULLIF(btrim(concat_ws(' ', ou.first_name, ou.last_name)), '') FROM icid.users ou
+             WHERE ou.uuid = f.is_assessable_override_by) AS is_assessable_override_by_name,
             (SELECT claimer.idr_number FROM icid.idrs claimer WHERE claimer.idr_id = f.claimed_by_idr_id)
                 AS claimed_by_idr_number,
             pg.deleted_at AS page_deleted_at, pir.deleted_at AS pir_deleted_at, p.deleted_at AS property_deleted_at"""
@@ -128,22 +136,30 @@ _WRITABLE_TYPES = {
     "sketch_y": "real", "rotation": "real", "surveyed_mark": "text", "surveyed_is_assessable": "boolean",
     "surveyed_non_assessable_reason": "text", "surveyed_thickness": "text", "pay_item_id": "uuid",
     "reported_quantity": "numeric", "quantity_delta_reason": "text", "defect_codes": "text[]", "is_existing": "boolean",
+    "is_tree": "boolean", "added_by_role": "text", "added_flag_confirmed": "boolean",
 }
-# What the PIR import writes, as this module does
-WRITABLE_TYPES = _WRITABLE_TYPES
-_WRITABLE = tuple(_WRITABLE_TYPES)
-_PLACEHOLDERS = placeholders(_WRITABLE_TYPES)
+# What adding a flag writes besides: the shape and dimensions it starts with, which no edit changes
+_CREATE_TYPES = {**_WRITABLE_TYPES, "original_dimensions": "jsonb"}
+# What an edit writes besides: the override of its assessability, and what that replaced (None in all six for none)
+OVERRIDE_TYPES = {
+    "is_assessable_override": "boolean", "is_assessable_override_reason": "text", "is_assessable_override_by": "uuid",
+    "is_assessable_override_at": "timestamptz", "assessable_before_override": "boolean",
+    "non_assessable_reason_before_override": "text",
+}
+_UPDATE_TYPES = {**_WRITABLE_TYPES, **OVERRIDE_TYPES}
+# What the PIR import writes, as create_flag does
+CREATE_TYPES = _CREATE_TYPES
 # The pay item, if any, must be one of the PIR's project's: p is the PIR's property
 _PAY_ITEM_OF_PROJECT = PAY_ITEM_OF_PROJECT
 
 
-def _values(data: dict[str, Any]) -> list[Any]:
+def original_dimensions(shape: str, dimensions: dict[str, Any]) -> dict[str, Any]:
     """
-    Order a flag's writable values as _WRITABLE names them, the dimensions as JSON.
-    Takes the values keyed by column (every writable column present).
-    Returns the list of parameters.
+    A flag's shape and dimensions as it is first saved, kept for comparing a bundle's share of it with (Simplified Smart PIR).
+    Takes the shape and its dimensions.
+    Returns {shape, dimensions}, the original_dimensions column's value.
     """
-    return write_values(_WRITABLE_TYPES, data)
+    return {"shape": shape, "dimensions": dimensions}
 
 
 def list_flags(pir_id: UUID, include_deleted: bool = False) -> Optional[list[dict[str, Any]]]:
@@ -228,17 +244,17 @@ def create_flag(
 ) -> Optional[dict[str, Any]]:
     """
     Add a flag to a page of a PIR (and so to the PIR), with its solo measurement (Slice Y3a: its shape, dimensions and area), in one statement. Adds nothing when the page doesn't exist or was replaced, or the pay item isn't one of its project's.
-    Takes the page's id, the uuid of the user adding it, the values keyed by column (every writable column) and the area computed from its shape.
+    Takes the page's id, the uuid of the user adding it, the values keyed by column (every writable column; its original dimensions are these) and the area computed from its shape.
     Returns the new flag dict, or None when nothing was added.
     """
     sql = (
         """
         WITH f AS (
             INSERT INTO icid.flags ("""
-        + ", ".join(_WRITABLE)
+        + ", ".join(_CREATE_TYPES)
         + """, computed_quantity, pir_id, pir_page_id, created_by, measurement_id)
             SELECT """
-        + ", ".join(_PLACEHOLDERS)
+        + ", ".join(placeholders(_CREATE_TYPES))
         + """, %s::numeric, pir.id, page.pir_page_id, %s::uuid, gen_random_uuid()
             FROM icid.pir_pages page
             JOIN icid.pirs pir ON pir.id = page.pir_id
@@ -260,22 +276,23 @@ def create_flag(
         + _from("m")
         + ";"
     )
+    data = {**data, "original_dimensions": original_dimensions(data["shape"], data["dimensions"])}
     params = (
-        *_values(data), computed_area, created_by_uuid, pir_page_id, data.get("pay_item_id"), data.get("pay_item_id"),
+        *write_values(_CREATE_TYPES, data), computed_area, created_by_uuid, pir_page_id, data.get("pay_item_id"), data.get("pay_item_id"),
     )
     rows = run_query(sql, params)
     return rows[0] if rows else None
 
 
 def update_flag(flag_id: UUID, data: dict[str, Any], computed_area: Decimal, editor_uuid: UUID,
-                target_id: Optional[UUID] = None) -> Optional[dict[str, Any]]:
+                target_id: Optional[UUID] = None, reason: Optional[str] = None) -> Optional[dict[str, Any]]:
     """
-    Rewrite a flag's writable columns with its merged record, and its computed quantity, its measurement following it in the same statement (remesh_ctes, Slice Y3b-1): on a solo measurement its shape, dimensions and area (stamped updated by the editor only when one of them changed, as in Y3a); a change of classification moves it into the bundle given, if still open to it, or out of a bundle it was in. Changes nothing when the pay item isn't one of its PIR's project's. A change of surveyed_is_assessable or surveyed_non_assessable_reason adds its flag_edits rows in the same statement (Slice Y1.5).
-    Takes the flag's id, the values keyed by column (every writable column), the area computed from its shape, the editing user's uuid and the bundle the remesh picked for it to join (None for none).
+    Rewrite a flag's writable columns with its merged record, and its computed quantity, its measurement following it in the same statement (remesh_ctes, Slice Y3b-1): on a solo measurement its shape, dimensions and area (stamped updated by the editor only when one of them changed, as in Y3a); a change of classification moves it into the bundle given, if still open to it, or out of a bundle it was in. Changes nothing when the pay item isn't one of its PIR's project's. A change of its assessability, reason, classification, override or confirmation adds its flag_edits rows in the same statement (Slice Y1.5; EDITED_FIELDS).
+    Takes the flag's id, the values keyed by column (every writable column and the six of its override, OVERRIDE_TYPES: one left out is written NULL), the area computed from its shape, the editing user's uuid, the bundle the remesh picked for it to join (None for none) and why, for its flag_edits rows (an override's reason, or None).
     Returns the updated flag dict, or None when no flag matches or the pay item is another project's.
     """
     assignments = ",\n                ".join(
-        f"{column} = {placeholder}" for column, placeholder in zip(_WRITABLE, _PLACEHOLDERS)
+        f"{column} = {placeholder}" for column, placeholder in zip(_UPDATE_TYPES, placeholders(_UPDATE_TYPES))
     )
     # intent names the flag by the UPDATE's own conditions, so the remesh and the write see the same flag
     # old is the flag as it was: an UPDATE's FROM reads the rows before the statement changes them
@@ -309,11 +326,13 @@ def update_flag(flag_id: UUID, data: dict[str, Any], computed_area: Decimal, edi
               AND """
         + _PAY_ITEM_OF_PROJECT
         + """
-            RETURNING flag.*, old.surveyed_is_assessable AS old_assessable, old.surveyed_non_assessable_reason AS old_reason
+            RETURNING flag.*, old.surveyed_is_assessable AS old_assessable, old.surveyed_non_assessable_reason AS old_reason,
+                      old.classification AS old_classification, old.is_assessable_override AS old_override,
+                      old.added_flag_confirmed AS old_confirmed
         ),
         edits AS (
             """
-        + flag_edit_rows_cte("f")
+        + flag_edit_rows_cte("f", EDITED_FIELDS)
         + """
         )
         SELECT"""
@@ -326,9 +345,38 @@ def update_flag(flag_id: UUID, data: dict[str, Any], computed_area: Decimal, edi
     intent = (target_id, data.get("surveyed_thickness"), data.get("pay_item_id"),
               computed_area, data.get("shape"), None if dimensions is None else Jsonb(dimensions), flag_id,
               data.get("pay_item_id"), data.get("pay_item_id"))
-    params = (*intent, editor_uuid, *_values(data), computed_area, flag_id, data.get("pay_item_id"),
-              data.get("pay_item_id"), None, editor_uuid)
+    params = (*intent, editor_uuid, *write_values(_UPDATE_TYPES, data), computed_area, flag_id, data.get("pay_item_id"),
+              data.get("pay_item_id"), reason, editor_uuid)
     rows = run_query(sql, params)
+    return rows[0] if rows else None
+
+
+def confirm_flag(flag_id: UUID, editor_uuid: UUID) -> Optional[dict[str, Any]]:
+    """
+    Confirm a flag added in the field, so it bills (Simplified Smart PIR), with its flag_edits row, in one statement.
+    Takes the flag's id and the uuid of the user confirming it.
+    Returns the updated flag dict, or None when it isn't a live, unconfirmed added flag.
+    """
+    sql = (
+        """
+        WITH f AS (
+            UPDATE icid.flags flag
+            SET added_flag_confirmed = true, updated_at = now()
+            WHERE flag.id = %s AND flag.added_in_field AND NOT flag.added_flag_confirmed AND flag.deleted_at IS NULL
+            RETURNING flag.*, false AS old_confirmed
+        ),
+        edits AS (
+            """
+        + flag_edit_rows_cte("f", {"added_flag_confirmed": "old_confirmed"})
+        + """
+        )
+        SELECT"""
+        + _FLAG_COLUMNS
+        + "\n        FROM f"
+        + _FROM
+        + "\n        CROSS JOIN (SELECT count(*) FROM edits) AS edits_written;"
+    )
+    rows = run_query(sql, (flag_id, None, editor_uuid))
     return rows[0] if rows else None
 
 

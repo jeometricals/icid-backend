@@ -160,7 +160,7 @@ class TestImport:
         assert annotations[0]["pir_page_id"] == str(PAGE_1) and annotations[0]["tax_map_width_ft"] == "25"
 
     def test_a_member_imports(self):
-        with signed_in(MEMBER_ROW) as member, patch(PROJECTS, return_value=ON_PROJECT), \
+        with signed_in(MEMBER_ROW) as member, patch(PROJECTS, return_value=[{"?column?": 1, "role": "inspector"}]), \
                 patch(PROPS, return_value=[PROPERTY_ROW]):
             response, *_ = post(member, body())
         assert response.status_code == 200

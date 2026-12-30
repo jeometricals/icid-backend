@@ -151,6 +151,13 @@ class TestBundle:
         assert response.json()["detail"] == "An existing flag cannot be bundled: Flag 2"
         assert not any("bd_new AS" in call.args[0] for call in run.call_args_list)
 
+    def test_a_tree_is_never_bundled_422(self, admin_client):
+        with patch(PAGES, return_value=[PAGE_ROW]), \
+                patch(MEASUREMENTS, side_effect=measurements((A, {**B, "is_tree": True}))) as run:
+            response = admin_client.post(URL, json={"flag_ids": [str(A["id"]), str(B["id"])], "outer_dimensions": OUTLINE})
+        assert response.status_code == 422 and response.json()["detail"] == "A tree cannot be bundled: Flag 2"
+        assert not any("bd_new AS" in call.args[0] for call in run.call_args_list)
+
     def test_the_neighbours_read_carries_is_existing(self):
         with patch(MEASUREMENTS, return_value=[]) as run:
             list_remesh_neighbours(PAGE_ID)
@@ -237,6 +244,18 @@ class TestRead:
         data = response.json()["data"]
         assert (data["outer_area"], data["frozen"], len(data["members"])) == (50.0, False, 2)
         assert run.call_args.args[1] == (BUNDLE_ID,)
+
+    @pytest.mark.parametrize("original, drift, warns", [
+        ({"L": 5, "W": 5}, 0.0, False), ({"L": 5, "W": 4}, 25.0, False),  # exactly 25%: no warning yet
+        ({"L": 5, "W": 3.99}, 25.3, True), ({"L": 5, "W": 7}, -28.6, True), (None, None, False),
+    ])
+    def test_a_share_far_from_the_flags_original_size_warns(self, admin_client, original, drift, warns):
+        found = measurement_row()  # 50 SF, half each: 25 SF
+        found["members"][0]["original_dimensions"] = original and {"shape": "rectangle", "dimensions": original}
+        with patch(MEASUREMENTS, side_effect=measurements(found=found)):
+            first, second = admin_client.get(MEASUREMENT_URL).json()["data"]["members"]
+        assert (first["drift_pct"], first["drift_warning"]) == (drift, warns)
+        assert (second["original_area_sf"], second["drift_pct"], second["drift_warning"]) == (None, None, False)
 
     def test_an_unknown_one_is_404_and_an_inspector_403(self, admin_client):
         with patch(MEASUREMENTS, side_effect=measurements(found=[None])):

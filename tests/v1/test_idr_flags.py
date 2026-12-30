@@ -8,6 +8,7 @@ from uuid import UUID
 
 import pytest
 
+from api.queries.flags import BILLABLE_FLAG
 from api.queries.idr_flags import (
     IN_FLIGHT_FLAG_IDS,
     PROPERTY_FLAG_LINES,
@@ -124,7 +125,7 @@ def get_flag_row(**overrides: Any) -> dict[str, Any]:
     """
     return {"id": FLAG_ID, "project_id": "SE384", "claimed_by_idr_id": None, "claimed_by_idr_number": None,
             "deleted_at": None, "page_deleted_at": None, "pir_deleted_at": None, "property_deleted_at": None,
-            "is_existing": False, **overrides}
+            "is_existing": False, "is_tree": False, "added_in_field": False, "added_flag_confirmed": False, **overrides}
 
 
 def idr_flags_backend(flags: list[dict[str, Any]], in_scope: bool = True):
@@ -304,6 +305,21 @@ class TestInclude:
         assert response.status_code == 409
         assert response.json() == {"detail": "An existing flag is never billed: it can't be included"}
         assert writes(run) == []
+
+    @pytest.mark.parametrize("flag, detail", [
+        ({"is_tree": True}, "A tree is never billed: it can't be included"),
+        ({"added_in_field": True}, "An OE or RE has to confirm this added flag before it is billed"),
+    ], ids=["tree", "unconfirmed"])
+    def test_a_tree_or_an_unconfirmed_added_flag_is_409(self, admin_client, flag, detail):
+        with backend(flag=get_flag_row(**flag)) as run:
+            response = admin_client.post(self.url)
+        assert response.status_code == 409 and response.json() == {"detail": detail}
+        assert writes(run) == []
+
+    def test_a_confirmed_added_flag_is_included(self, admin_client):
+        with backend(flag=get_flag_row(added_in_field=True, added_flag_confirmed=True), in_scope=False) as run:
+            assert admin_client.post(self.url).status_code == 200
+        assert len(writes(run)) == 1
 
     def test_a_flag_of_another_project_is_404(self, admin_client):
         with backend(flag=get_flag_row(project_id="HWS0023")):
@@ -492,6 +508,14 @@ class TestQueries:
             list_idr_flags(IDR_ID, claimed_only=False)
         assert "AND NOT f.is_existing" in run.call_args.args[0]
         assert "AND NOT f.is_existing" in IN_FLIGHT_FLAG_IDS and "AND NOT f.is_existing" in PROPERTY_FLAG_LINES
+
+    def test_a_tree_and_an_unconfirmed_added_flag_are_fenced_by_the_same_rule(self):
+        fence = "NOT f.is_existing AND NOT f.is_tree AND (NOT f.added_in_field OR f.added_flag_confirmed)"
+        assert BILLABLE_FLAG == fence
+        with patch(IDR_FLAGS, return_value=[]) as run:
+            list_idr_flags(IDR_ID, claimed_only=False)
+        for sql in (run.call_args.args[0], IN_FLIGHT_FLAG_IDS, PROPERTY_FLAG_LINES, claim_flags_cte("moved")):
+            assert f"AND {fence}" in sql
 
     def test_the_release_cte_frees_every_claim_of_the_idr(self):
         sql = " ".join(release_flags_cte("moved").split())

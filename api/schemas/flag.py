@@ -24,6 +24,11 @@ FlagNonAssessableReason = Literal[
     "corner_quadrant",
 ]
 FlagThickness = Literal["4in", "7in", "7in_as_4in"]
+# What a flag is (Simplified Smart PIR): concrete the contractor builds, 4" or 7", sidewalk that stays, or a tree
+FlagClassification = Literal["constructed_4", "constructed_7", "existing", "tree"]
+CONSTRUCTED = ("constructed_4", "constructed_7")
+# The thicknesses of a constructed_7: built 7", whatever it is assessed as
+SEVEN_INCH = ("7in", "7in_as_4in")
 # The DOT defect codes, in the order a flag stores them
 DEFECT_CODES = ("1", "2", "3", "4", "5", "6A", "6B", "6C")
 DefectCode = Literal["1", "2", "3", "4", "5", "6A", "6B", "6C"]
@@ -35,6 +40,33 @@ CORNER_QUADRANT_THICKNESS = "4in"
 # An existing flag (sidewalk that stays) is stored non-assessable for this reason, with no pay item
 EXISTING_REASON = "existing_sidewalk"
 EXISTING_NOT_CORNER_QUADRANT = "a corner_quadrant flag can't be existing"
+# A tree is stored the same way, for this reason
+TREE_REASON = "tree"
+TREE_NOT_CORNER_QUADRANT = "a corner_quadrant flag can't be a tree"
+SEVEN_INCH_NOT_CORNER_QUADRANT = "a corner_quadrant flag is always constructed_4"
+TREE_OR_EXISTING = "a flag is existing or a tree, not both"
+
+
+def apply_classification(data: dict[str, Any]) -> None:
+    """
+    Write the classification a person picked through to the fields that carry it: is_existing, is_tree and the thickness (a 7" assessed as 4" stays one). A new flag's survey fields it leaves out take their usual values (assessable, numbered, or no mark when added in the field).
+    Takes the raw flag, changed in place; one without a classification, or with an unknown one (refused by its type), is left alone.
+    Returns nothing; raises ValueError for a corner quadrant classified as anything but constructed_4.
+    """
+    picked = data.get("classification")
+    if picked not in (*CONSTRUCTED, "existing", "tree"):
+        return
+    if data.get("shape") == "corner_quadrant" and picked != "constructed_4":
+        raise ValueError({"existing": EXISTING_NOT_CORNER_QUADRANT, "tree": TREE_NOT_CORNER_QUADRANT}.get(
+            picked, SEVEN_INCH_NOT_CORNER_QUADRANT))
+    data["is_existing"], data["is_tree"] = picked == "existing", picked == "tree"
+    if picked == "constructed_4":
+        data["surveyed_thickness"] = "4in"
+    elif picked == "constructed_7" and data.get("surveyed_thickness") not in SEVEN_INCH:
+        data["surveyed_thickness"] = "7in"
+    data.setdefault("surveyed_thickness", "4in")
+    data.setdefault("surveyed_is_assessable", True)
+    data.setdefault("surveyed_mark", "none" if data.get("added_in_field") is True else "number_only")
 
 
 def ordered_defect_codes(codes: list[str]) -> list[str]:
@@ -192,8 +224,10 @@ class FlagCreate(BaseModel):
     non-assessable reason and any other has one; a flag added in the field, and only such a flag, has the mark
     'none'; an override (reported_quantity) is above zero. Its classification is forced first (pilot sweep #3): a
     corner quadrant is non-assessable for 'corner_quadrant', at 4in; an existing flag non-assessable for
-    'existing_sidewalk', with no pay item; the two can't go together; a flag that is neither and still carries the
-    'corner_quadrant' reason (its shape changed) goes back to assessable.
+    'existing_sidewalk', with no pay item, and a tree the same for 'tree'; no two of them go together; a flag that is
+    none of them and still carries the 'corner_quadrant' reason (its shape changed) goes back to assessable. A
+    classification, when sent, is written through first (apply_classification), over a thickness or is_existing sent
+    with it; left out, those say what the flag is, as before the Simplified Smart PIR.
     """
 
     display_order: int = Field(ge=0)
@@ -212,25 +246,34 @@ class FlagCreate(BaseModel):
     quantity_delta_reason: Optional[str] = None
     defect_codes: list[DefectCode] = []
     is_existing: bool = False
+    is_tree: bool = False
+    classification: Optional[FlagClassification] = None
 
     @model_validator(mode="before")
     @classmethod
     def _force_classification(cls, data: Any) -> Any:
         """
-        Force the classification a corner quadrant or an existing flag always has, before the survey's rules are checked.
+        Force the classification a corner quadrant, an existing flag or a tree always has, before the survey's rules are checked.
         Takes the raw flag (a dict, as sent or merged).
-        Returns it with surveyed_is_assessable, the reason, the thickness and the pay item set as forced; raises ValueError for a corner quadrant marked existing.
+        Returns it with surveyed_is_assessable, the reason, the thickness and the pay item set as forced; raises ValueError for a corner quadrant marked existing or a tree, or a flag marked both.
         """
         if not isinstance(data, dict):
             return data
         data = dict(data)
+        apply_classification(data)
+        if data.get("is_existing") and data.get("is_tree"):
+            raise ValueError(TREE_OR_EXISTING)
         if data.get("shape") == "corner_quadrant":
             if data.get("is_existing"):
                 raise ValueError(EXISTING_NOT_CORNER_QUADRANT)
+            if data.get("is_tree"):
+                raise ValueError(TREE_NOT_CORNER_QUADRANT)
             data.update(surveyed_is_assessable=False, surveyed_non_assessable_reason=CORNER_QUADRANT_REASON,
                         surveyed_thickness=CORNER_QUADRANT_THICKNESS)
         elif data.get("is_existing"):
             data.update(surveyed_is_assessable=False, surveyed_non_assessable_reason=EXISTING_REASON, pay_item_id=None)
+        elif data.get("is_tree"):
+            data.update(surveyed_is_assessable=False, surveyed_non_assessable_reason=TREE_REASON, pay_item_id=None)
         elif data.get("surveyed_non_assessable_reason") == CORNER_QUADRANT_REASON:
             # No longer a corner quadrant (A8): back to the default, for its user to classify again
             data.update(surveyed_is_assessable=True, surveyed_non_assessable_reason=None)
@@ -260,7 +303,10 @@ class FlagUpdate(BaseModel):
     """
     What is changing on a flag. Any field may be left out. A null counts as left out, except for sketch_x,
     sketch_y, surveyed_non_assessable_reason, pay_item_id and quantity_delta_reason, where it clears the field,
-    and reported_quantity, where it reverts to the computed quantity. The merged record is checked as FlagCreate.
+    reported_quantity, where it reverts to the computed quantity, and is_assessable_override, where it clears the
+    override. The merged record is checked as FlagCreate. A classification says what the flag is, over is_existing and
+    surveyed_thickness; is_assessable_override (an OE's, RE's or admin's, with its reason) says whether it is assessed,
+    over the survey.
     """
 
     display_order: Optional[int] = None
@@ -279,6 +325,9 @@ class FlagUpdate(BaseModel):
     quantity_delta_reason: Optional[str] = None
     defect_codes: Optional[list[DefectCode]] = None
     is_existing: Optional[bool] = None
+    classification: Optional[FlagClassification] = None
+    is_assessable_override: Optional[bool] = None
+    is_assessable_override_reason: Optional[str] = Field(default=None, max_length=500)
 
 
 class FlagOut(BaseModel):
@@ -332,6 +381,20 @@ class FlagOut(BaseModel):
     bundled: bool = False
     # Sidewalk that stays, drawn for context: never billed or assessed (pilot sweep #3)
     is_existing: bool = False
+    # What it is, worked out by the database: constructed_4, constructed_7, existing or tree (Simplified Smart PIR)
+    classification: str
+    # The shape and dimensions it was first saved with; None for a flag from before they were kept
+    original_dimensions: Optional[dict[str, Any]] = None
+    # Who added a flag added in the field, and whether an OE, RE or admin stands behind it: until then it doesn't bill
+    added_by_role: Optional[str] = None
+    added_flag_confirmed: bool = False
+    # The override of its assessability (surveyed_is_assessable carries it): None for none
+    is_assessable_override: Optional[bool] = None
+    is_assessable_override_reason: Optional[str] = None
+    is_assessable_override_by: Optional[UUID] = None
+    is_assessable_override_by_name: Optional[str] = None
+    is_assessable_override_at: Optional[datetime] = None
+    assessable_before_override: Optional[bool] = None
 
 
 class FlagResponse(BaseModel):

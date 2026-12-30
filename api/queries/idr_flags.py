@@ -13,7 +13,7 @@ from typing import Any, Optional
 from uuid import UUID
 
 from api.db.runner import run_query
-from api.queries.flags import FLAG_AMOUNT, FLAG_QUANTITY, FLAG_UNIT, QUANTITY_LATERALS
+from api.queries.flags import BILLABLE_FLAG, FLAG_AMOUNT, FLAG_QUANTITY, FLAG_UNIT, QUANTITY_LATERALS
 from api.queries.idr_report_site_pay_items import overridden_sql
 
 # A flag whose site overrides its pay item in the IDR (Slice X.1): it still counts as the IDR's and is claimed, but adds
@@ -54,9 +54,9 @@ _FROM = f"""
         LEFT JOIN icid.contract_items ci ON ci.contract_item_id = f.pay_item_id
         LEFT JOIN icid.idrs claimer ON claimer.idr_id = f.claimed_by_idr_id{QUANTITY_LATERALS}"""
 # A flag drawn now: it, its page, its PIR and its property are live
-# (and counts: an existing flag, sidewalk that stays, is never attributed, in flight or claimed; pilot sweep #3)
+# (and counts: an existing flag, a tree or an added flag nobody confirmed is never attributed, in flight or claimed)
 _LIVE = ("f.deleted_at IS NULL AND pg.deleted_at IS NULL AND pir.deleted_at IS NULL AND p.deleted_at IS NULL"
-         " AND NOT f.is_existing")
+         f" AND {BILLABLE_FLAG}")
 # Which of an IDR's project's flags it lists: before approval, the live ones on the sites its reports imported
 # (icid.idr_report_sites, Slice U) or included; once approved, those it claimed (whatever has happened to them since)
 _IN_SCOPE = f"({_LIVE} AND (rs.property_id IS NOT NULL OR a.action = 'include'))"
@@ -223,7 +223,7 @@ def released_note(flag_ids: list[UUID], segment_ids: Optional[list[UUID]] = None
 
 def claim_flags_cte(idrs: str, flag_ids: Optional[str] = None) -> str:
     """
-    Write the CTE that claims flags for the IDR a statement approves: each still unclaimed is marked constructed, on the IDR's report_date. A flag another IDR claimed meanwhile is left alone, so one flag is only ever claimed once, and so is one marked existing meanwhile (pilot sweep #3).
+    Write the CTE that claims flags for the IDR a statement approves: each still unclaimed is marked constructed, on the IDR's report_date. A flag another IDR claimed meanwhile is left alone, so one flag is only ever claimed once, and so is one that no longer bills (BILLABLE_FLAG: marked existing or a tree meanwhile).
     Takes the name of a CTE defined earlier in the statement holding the IDR (idr_id, report_date; written here, never from a request), and the SQL that lists the flags' uuids (written here too; None takes them as one uuid[] parameter).
     Returns the CTE (claimed_flags, the uuids it claimed), to append to the statement's WITH list.
     """
@@ -233,7 +233,7 @@ def claim_flags_cte(idrs: str, flag_ids: Optional[str] = None) -> str:
             UPDATE icid.flags f
             SET claimed_by_idr_id = i.idr_id, is_constructed = true, constructed_on = i.report_date
             FROM {idrs} i
-            WHERE f.id IN ({ids}) AND f.claimed_by_idr_id IS NULL AND NOT f.is_existing
+            WHERE f.id IN ({ids}) AND f.claimed_by_idr_id IS NULL AND {BILLABLE_FLAG}
             RETURNING f.id
         )"""
 

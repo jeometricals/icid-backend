@@ -311,7 +311,7 @@ class TestPermanentDeleteUser:
                           "icid.task_orders t WHERE %s IN (t.created_by, t.deleted_by)",
                           "icid.task_order_properties tp WHERE tp.added_by = %s",
                           "icid.pirs pir WHERE %s IN (pir.digitized_by, pir.as_built_signed_by, pir.deleted_by)",
-                          "icid.flags f WHERE %s IN (f.created_by, f.deleted_by)",
+                          "icid.flags f WHERE %s IN (f.created_by, f.deleted_by, f.is_assessable_override_by)",
                           "icid.pir_pages pg WHERE pg.deleted_by = %s",
                           "icid.non_assessable_areas na WHERE %s IN (na.created_by, na.deleted_by)",
                           "icid.features ft WHERE %s IN (ft.created_by, ft.deleted_by)",
@@ -334,12 +334,13 @@ class TestPermanentDeleteUser:
         assert params == (UUID(USER_ID),) * 28
         # schema.sql has no foreign key to users that the count leaves out
         schema = ROOT.joinpath("schema.sql").read_text(encoding="utf-8")
-        # the fifty counted (each table's last_unlocked_by, the report sites' added_by and updated_by and the site pay
+        # the fifty-one counted (each table's last_unlocked_by, the report sites' added_by and updated_by and the site pay
         # items' added_by too) (the properties', task orders', bundles', PIRs', flags', PIR pages', non-assessable
         # areas', features', segments', IDR flag, segment and DWU attributions', match lines', ped ramp corners',
         # inspections', TIFs' and photos' among them; Slice Y1.5's tax-map PDF uploader, strip setter and flag editor;
-        # Slice Y3a's measurement creator and updater and measurement editor), and users.deleted_by
-        assert schema.count("REFERENCES icid.users(uuid)") == 51
+        # Slice Y3a's measurement creator and updater and measurement editor; migration 067's override of a flag's
+        # assessability), and users.deleted_by
+        assert schema.count("REFERENCES icid.users(uuid)") == 52
 
     def test_a_user_who_isnt_soft_deleted_is_404(self, admin_client):
         with patch(QUERY, side_effect=[[USER_ROW]]) as run, patch("api.services.attachments.remove_files") as remove:

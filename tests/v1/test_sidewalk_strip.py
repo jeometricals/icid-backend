@@ -105,6 +105,16 @@ class TestDraw:
         assert "INSERT INTO icid.flag_edits (flag_id, field_path, old_value, new_value, reason, editor_uuid)" in one_line
         assert "WHERE v.old_value IS DISTINCT FROM v.new_value" in one_line
 
+    def test_a_flag_whose_assessability_is_overridden_is_left_alone(self, admin_client):
+        overridden = {**OUTSIDE, "is_assessable_override": True}
+        with patch(PAGES, return_value=[PAGE_ROW]), patch(FLAGS, return_value=[INSIDE, overridden]), \
+                patch(STRIPS, return_value=[strip_row(flipped=[])]) as run:
+            assert admin_client.put(URL, json={"points": STRIP}).status_code == 200
+        sql, params = run.call_args.args
+        assert params[3] == []  # none to flip
+        # and one overridden meanwhile isn't flipped either, by the remesh's intent or the flip
+        assert sql.count("f.is_assessable_override IS NULL") == 2
+
     def test_nothing_outside_flips_nothing(self, admin_client):
         with patch(PAGES, return_value=[PAGE_ROW]), patch(FLAGS, return_value=[INSIDE, CROSSING]), \
                 patch(STRIPS, return_value=[strip_row(flipped=[])]) as run:

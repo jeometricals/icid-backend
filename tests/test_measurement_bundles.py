@@ -72,6 +72,7 @@ class TestJoinTarget:
         # Pilot sweep #3: sidewalk that stays is never measured for billing
         page = [ME, neighbour(2, 480, BUNDLE)]
         assert join_target(me_as(is_existing=True), page) is None
+        assert join_target(me_as(is_tree=True), page) is None
 
     def test_two_members_of_one_bundle_are_one_candidate(self):
         page = [ME, neighbour(2, 480, BUNDLE), neighbour(3, 400, BUNDLE, y=380)]

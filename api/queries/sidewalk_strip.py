@@ -23,7 +23,7 @@ def set_sidewalk_strip(pir_page_id: UUID, points: list[dict[str, float]], set_by
                        targets: Optional[dict[UUID, UUID]] = None,
                        pay_items: Optional[dict[UUID, UUID]] = None) -> Optional[dict[str, Any]]:
     """
-    Draw a live page's sidewalk strip, in one statement: its title block takes the points (source manual, set now, by the user; a page without a title block gets one), and of the flags given, those still live, on the page, assessable and unclaimed are marked non-assessable (outside_property_line), one without a pay item taking the one given for it (its thickness's, pilot sweep #2), with their flag_edits rows (the system's: no editor), each one's measurement following it (remesh_ctes, Slice Y3b-1: into the bundle given for it, if still open to it, or out of a bundle it was in). Writes nothing on a page that doesn't exist or was replaced.
+    Draw a live page's sidewalk strip, in one statement: its title block takes the points (source manual, set now, by the user; a page without a title block gets one), and of the flags given, those still live, on the page, assessable, unclaimed and not overridden (Simplified Smart PIR: an override stands) are marked non-assessable (outside_property_line), one without a pay item taking the one given for it (its thickness's, pilot sweep #2), with their flag_edits rows (the system's: no editor), each one's measurement following it (remesh_ctes, Slice Y3b-1: into the bundle given for it, if still open to it, or out of a bundle it was in). Writes nothing on a page that doesn't exist or was replaced.
     Takes the page's id, the points ([{x, y}, ...]), the drawing user's uuid, the ids of the flags found wholly outside the strip, the bundle the remesh picked for each to join and the pay item each takes when it has none (both by flag id; none for one without).
     Returns {pir_page_id, sidewalk_strip_points, _source, _set_at, _set_by, flipped: [{id, display_order}]}, or None when nothing was written.
     """
@@ -51,7 +51,7 @@ def set_sidewalk_strip(pir_page_id: UUID, points: list[dict[str, float]], set_by
             JOIN icid.flags f ON f.pir_page_id = strip.pir_page_id
             LEFT JOIN unnest(%s::uuid[], %s::uuid[], %s::uuid[]) AS t(flag_id, target_id, pay_item_id) ON t.flag_id = f.id
             WHERE f.id = ANY(%s::uuid[]) AND f.deleted_at IS NULL AND f.claimed_by_idr_id IS NULL
-              AND f.surveyed_is_assessable
+              AND f.surveyed_is_assessable AND f.is_assessable_override IS NULL
         ){remesh_ctes("(SELECT sidewalk_strip_set_by FROM strip)")},
         flipped AS (
             UPDATE icid.flags f
@@ -62,6 +62,7 @@ def set_sidewalk_strip(pir_page_id: UUID, points: list[dict[str, float]], set_by
             WHERE f.id = ANY(%s::uuid[]) AND old.id = f.id AND f.pir_page_id = strip.pir_page_id AND rf.flag_id = f.id
               AND i.flag_id = f.id
               AND f.deleted_at IS NULL AND f.claimed_by_idr_id IS NULL AND f.surveyed_is_assessable
+              AND f.is_assessable_override IS NULL
             RETURNING f.id, f.display_order, f.surveyed_is_assessable, f.surveyed_non_assessable_reason,
                       old.surveyed_is_assessable AS old_assessable, old.surveyed_non_assessable_reason AS old_reason
         ),

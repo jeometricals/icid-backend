@@ -154,6 +154,15 @@ class TestDefaultPayItem:
         assert flag["is_existing"] is True and flag["pay_item_id"] is None
         assert (flag["surveyed_is_assessable"], flag["surveyed_non_assessable_reason"]) == (False, "existing_sidewalk")
 
+    def test_a_flag_keeps_the_shape_it_came_with_and_who_added_it(self):
+        raw = sample()
+        page_one(raw)["flags"][2].update(added_in_field=True, surveyed_mark="none")
+        first, _, added, *_ = prepare_import(SmartPirImport.model_validate(raw), {1: UUID(int=1), 2: UUID(int=2)}, {PAY_ITEM},
+                                             role="inspector").flags
+        assert first["original_dimensions"] == {"shape": first["shape"], "dimensions": first["dimensions"]}
+        assert (first["added_by_role"], first["added_flag_confirmed"]) == (None, False)
+        assert (added["added_by_role"], added["added_flag_confirmed"]) == ("inspector", False)
+
     def test_an_existing_corner_quadrant_is_dropped(self):
         raw = sample()
         page_one(raw)["flags"][0].update(

@@ -41,7 +41,11 @@ class MeasurementPatch(BaseModel):
 
 
 class MeasurementMember(BaseModel):
-    """A flag measured by a measurement, with its part of it."""
+    """
+    A flag measured by a measurement, with its part of it. original_area_sf is the area it was first saved with (None
+    when not known), drift_pct how far its share of the outer area is from that, and drift_warning whether that is past
+    25% either way (a warning only).
+    """
 
     flag_id: UUID
     display_order: int
@@ -49,6 +53,9 @@ class MeasurementMember(BaseModel):
     area_share_fraction: float
     computed_quantity: float
     quantity: float
+    original_area_sf: Optional[float] = None
+    drift_pct: Optional[float] = None
+    drift_warning: bool = False
     claimed_by_idr_id: Optional[UUID] = None
     deleted_at: Optional[datetime] = None
 
