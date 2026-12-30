@@ -6,6 +6,7 @@ from uuid import UUID
 import pytest
 
 from api.services.construction_measure import (
+    outline_lines,
     bundle_numbers,
     calc_groups,
     compute_measure,
@@ -574,7 +575,7 @@ def bundled(flags: list[dict], members: int, rectangles: list[dict], deductions=
     """
     area = sum(Decimal(str(r["L"])) * Decimal(str(r["W"])) for r in rectangles)
     bundle = {"measurement_id": f"b1000000-0000-4000-8000-0000000000{measurement[-1]}0",
-              "outer_dimensions": {"rectangles": rectangles}, "outer_area": float(area), "members": members,
+              "outer_shape": "component_rectangles", "outer_dimensions": {"rectangles": rectangles}, "outer_area": float(area), "members": members,
               "deductions": list(deductions)}
     return [{**flag, "bundle": bundle} for flag in flags]
 
@@ -632,6 +633,20 @@ class TestBundles:
         [group] = calc_groups(flags, compute_measure(flags, RATES), number_items(flags, sketch_items(flags, NO_DRAWINGS)))
         assert group.bundles[0].lines[:3] == ["Component A: 10.00 x 8.00 = 80.00 SF", "Component B: 6.00 x 4.00 = 24.00 SF",
                                               "Total: 104.00 SF"]
+
+    def test_a_drawn_polygon_takes_one_line_with_its_area(self):
+        """Phase 2b: its vertices and arcs counted, its area the bundle's; the rest of the derivation as ever."""
+        flags = bundled([piece(1, x=0), piece(2, x=5)], 2, [])
+        side = {"kind": "line"}
+        for flag in flags:
+            flag["bundle"].update(outer_shape="polygon_with_arcs", outer_area=1234.5, outer_dimensions={
+                "vertices": [{"x": 0, "y": 0}] * 5, "segments": [side, {"kind": "arc", "bulge": 9}, side, side, side]})
+        [group] = calc_groups(flags, compute_measure(flags, RATES), number_items(flags, sketch_items(flags, NO_DRAWINGS)))
+        assert group.bundles[0].lines == ["Polygon (5 vertices, 1 arc): area = 1,234.50 SF", "Net: 1,234.50 SF"]
+
+    def test_an_outline_of_an_unknown_shape_never_prints_without_its_derivation(self):
+        with pytest.raises(ValueError, match="No derivation"):
+            outline_lines({"outer_shape": "circle", "outer_dimensions": {}, "outer_area": 1})
 
     def test_a_deduction_from_a_flag_outside_the_report_names_no_flag(self):
         other = {"id": UUID("f0000000-0000-4000-8000-000000000099")}

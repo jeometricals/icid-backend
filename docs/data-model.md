@@ -593,7 +593,7 @@ Demo users only read.
 | `claimed_by_idr_id` | UUID | The approved IDR that claimed it (migration 037): FK → `idrs.idr_id`, no action (an unlock or a delete releases it first). At most one IDR claims a flag; a soft-deleted flag keeps its claim |
 | `constructed_on` | DATE | The claiming IDR's `report_date`; NULL while unclaimed |
 | `measurement_id` | UUID NOT NULL | Its measurement (Slice Y3a, migrations 061 and 061b): FK → `flag_measurements.measurement_id`, no action; `idx_flags_measurement`. Given by the flag's create and the Smart PIR import, in the same statement as the measurement |
-| `area_share_fraction` | NUMERIC(5,4) NOT NULL | The part of the measurement the flag takes, above 0 and at most 1 (`chk_flags_area_share_fraction`); default 1.0000, and 1.0000 for every flag in Y3a |
+| `area_share_fraction` | NUMERIC(9,8) NOT NULL (NUMERIC(5,4) before 068) | The part of the measurement the flag takes, above 0 and at most 1 (`chk_flags_area_share_fraction`); default 1.0000, and 1.0000 for every flag in Y3a |
 | `pir_flag_no` | TEXT | The signed PIR's own number for the flag, 1 to 16 characters, trimmed (`chk_flags_pir_flag_no`); set only by the Smart PIR import; unique per page among live flags (`uq_flags_page_pir_flag_no`). The Construction Report prints it on a sheet where every flag has one |
 
 `surveyed_non_assessable_reason` also takes `outside_property_line` (migration 059): a flag wholly outside its page's
@@ -624,7 +624,7 @@ measurement is the net of before.
 
 A **bundle** (Slice Y3b, migration 062) measures several abutting flags of one pay item and thickness, assessable or not, on one page, which it
 carries (`pay_item_id`, `surveyed_thickness`, `surveyed_is_assessable`: NULL on a solo measurement, so set exactly on a
-bundle); each member takes `flags.area_share_fraction` of it, by `computed_quantity`, summing to 1.0000. Its
+bundle); each member takes `flags.area_share_fraction` of it, by `computed_quantity`, to 8 places, summing to 1. Its
 `deductions` are its members' non-assessable areas and subtracted features of 1 SF or more, `[{type: non_ass_area |
 subtract_feature, area_sf, source_flag_id, source_area_id | source_feature_id}]`, which replace the members' own in the
 formula. Every write of a flag's classification, geometry or existence, and of an area or feature, carries the remesh
@@ -649,7 +649,10 @@ Bundles are formed by Y3b-2's bundle route; until then every measurement is solo
 | `retired_at` | TIMESTAMPTZ | When a bundle's last member left (and a solo measurement whose flag joined a bundle); rows are never deleted |
 
 `outer_shape` also takes `component_rectangles` (062): `outer_dimensions` `{"rectangles": [{"L", "W"}, ...]}`, 1 to 3
-rectangles with lengths above 0 (`chk_flag_measurements_component_rectangles`).
+rectangles with lengths above 0 (`chk_flag_measurements_component_rectangles`); and `polygon_with_arcs` (068):
+`{"vertices": [{"x", "y"}, ...], "segments": [{"from", "to", "kind", "bulge"}, ...]}`, 3 to 50 of each, in the page's native
+pixels, an arc's bulge positive outward (`chk_flag_measurements_polygon_with_arcs` holds the structure; the API the
+geometry).
 
 ### measurement_edits
 
@@ -1148,6 +1151,7 @@ content as TEXT, linked to a report and a form template).
 | 065 | `065_tax_map_depth.sql` | Pilot sweep #2 | Added `properties.tax_map_depth_ft` (NUMERIC(10,2)), MapPLUTO's `LotDepth`, with `chk_properties_tax_map_depth` (above 0, below 1000, only beside a frontage). Filled by `scripts/backfill_mappluto.py --depth`. Run before the sweep's deploy. |
 | 066 | `066_pilot_sweep_3.sql` | Pilot sweep #3 | Added `flags.is_existing` (BOOLEAN NOT NULL DEFAULT false) with `chk_flags_existing_unbilled` (no pay item, not assessable, never claimed) and `chk_flags_existing_not_corner_quadrant`; widened `chk_flags_non_assessable_reason` with `corner_quadrant`; added `ped_ramp_attributes.dw_width_ft` (NUMERIC(10,2), 0 or more). Backfill: every unclaimed corner-quadrant flag made non-assessable (`corner_quadrant`), 4in, with 4.13 AAS when its project has exactly one in a flag unit; returns the flags it changed. Prod: 0 (it had no corner-quadrant flags at 2026-11-20, nor at 2026-12-10); dev: 2 (Y4B TEST). D' (DWUs): added `features.claimed_by_idr_id` (FK to `idrs`, no action) and `constructed_on`, CHECK `chk_features_claim_consistent`, `idx_features_claimed_by_idr`; created `idr_feature_attributions` (PK `(idr_id, feature_id)`, FKs to `idrs` and `features` ON DELETE CASCADE, to `users` for `set_by` ON DELETE SET NULL: 50 → 51 FKs to `users`); widened `chk_quantities_source` with `from_features`; soft-deleted 313 38 Street's 5-sided polygon DWU (feature `b456852a-...`, page 2, 19.28 SF, unbilled). Safe to run twice. Run before the sweep's deploy. |
 | 067 | `067_simplified_smart_pir.sql` | Simplified Smart PIR | Added to `flags`: `is_tree`, the generated `classification`, `original_dimensions`, `added_by_role`, `added_flag_confirmed` and the six override columns (`is_assessable_override_by` → `users`: 51 → 52 FKs), with `chk_flags_tree_unbilled`, `chk_flags_added` and `chk_flags_assessable_override`; widened `chk_flag_edits_field`. No existing value changed: every flag gets its worked-out classification (prod, 2026-12-30: 455 rows, 439 `constructed_4`, 13 `constructed_7`, 3 `existing`, no tree). |
+| 068 | `068_polygon_outlines.sql` | Phase 2b | Widened `flag_measurements.outer_shape` to `polygon_with_arcs` (`chk_flag_measurements_polygon_with_arcs`) and `flags.area_share_fraction` from NUMERIC(5,4) to NUMERIC(9,8). No value changes; no backfill. On ICID Dev_DB; not on prod yet |
 | 046 | `046_pir_match_lines.sql` | R1h.1a | Created `pir_match_lines` (FK to `pir_pages`, no action; to `users` for `created_by` and, ON DELETE SET NULL, `deleted_by`: 28 → 30 FKs to `users`; CHECKs `chk_match_lines_label` and `chk_match_lines_length`; partial unique `pir_match_lines_page_label_live_uq` and `pir_match_lines_page_idx`). No existing row changed. |
 | 038 | `038_construction_report_fields.sql` | R1h | Created the enum `icid.compass_point` (`N` `NE` `E` `SE` `S` `SW` `W` `NW`) and added `pirs.north_bearing` (that type) and `pir_annotations.date_notice_issued`, `date_excavated` and `date_constructed` (DATE), all nullable. No existing row changed. |
 | 037 | `037_flag_idr_attribution.sql` | R1f | Added `idrs.task_order_id` (FK to `task_orders`, no action; `idx_idrs_task_order`), `flags.claimed_by_idr_id` (FK to `idrs`, no action; `idx_flags_claimed_by_idr`) and `flags.constructed_on` with CHECK `chk_flags_claim_consistent`, `idx_flags_scope_rollup`, and `quantities.source` (`manual`, the default every existing row got, or `from_flags`; CHECK `chk_quantities_source`). Created `idr_flag_attributions` (PK `(idr_id, flag_id)`, FKs to `idrs` and `flags` ON DELETE CASCADE, to `users` for `set_by` ON DELETE SET NULL: 26 → 27 FKs to `users`). No existing row changed meaning: no flag was constructed. |

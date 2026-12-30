@@ -810,7 +810,7 @@ CREATE TABLE icid.flag_measurements (
     retired_at              TIMESTAMPTZ,
     CONSTRAINT chk_flag_measurements_outer_shape
         CHECK (outer_shape IN ('rectangle', 'trapezoid', 'triangle', 'polygon', 'arc', 'component_rectangles',
-                               'corner_quadrant')),
+                               'corner_quadrant', 'polygon_with_arcs')),
     CONSTRAINT chk_flag_measurements_outer_area CHECK (outer_area >= 0),
     CONSTRAINT chk_flag_measurements_deductions CHECK (jsonb_typeof(deductions) = 'array'),
     CONSTRAINT chk_flag_measurements_component_rectangles
@@ -822,6 +822,22 @@ CREATE TABLE icid.flag_measurements (
                 '$.rectangles[*] ? (!(@.type() == "object" && @.L.type() == "number" && @.W.type() == "number"
                                       && @.L > 0 && @.W > 0))')
         )),
+    -- A bundle's drawn outline (Phase 2b, migrations/068): vertices and arc bulges in the page's native pixels
+    CONSTRAINT chk_flag_measurements_polygon_with_arcs
+        CHECK (outer_shape <> 'polygon_with_arcs' OR COALESCE(
+            outer_dimensions - 'vertices' - 'segments' = '{}'::jsonb
+            AND CASE WHEN jsonb_typeof(outer_dimensions -> 'vertices') = 'array'
+                          AND jsonb_typeof(outer_dimensions -> 'segments') = 'array'
+                     THEN jsonb_array_length(outer_dimensions -> 'vertices') BETWEEN 3 AND 50
+                          AND jsonb_array_length(outer_dimensions -> 'segments')
+                              = jsonb_array_length(outer_dimensions -> 'vertices')
+                     ELSE false END
+            AND NOT jsonb_path_exists(outer_dimensions,
+                '$.vertices[*] ? (!(@.type() == "object" && @.x.type() == "number" && @.y.type() == "number"))')
+            AND NOT jsonb_path_exists(outer_dimensions,
+                '$.segments[*] ? (!(@.type() == "object" && @.from.type() == "number" && @.to.type() == "number"
+                                    && (@.kind == "line" || (@.kind == "arc" && @.bulge.type() == "number"))))'),
+            false)),
     CONSTRAINT chk_flag_measurements_classification
         CHECK ((surveyed_thickness IS NULL) = (surveyed_is_assessable IS NULL)
                AND (surveyed_thickness IS NULL OR surveyed_thickness IN ('4in', '7in', '7in_as_4in'))
@@ -871,7 +887,7 @@ CREATE TABLE icid.flags (
     -- Its measurement, the part of it the flag takes (1.0000 for a solo one) and the signed PIR's own flag number
     -- (the Smart PIR import's; unique per page among live flags) (Slice Y3a, migrations/061 and 061b)
     measurement_id                  UUID NOT NULL REFERENCES icid.flag_measurements(measurement_id),
-    area_share_fraction             NUMERIC(5,4) NOT NULL DEFAULT 1.0000,
+    area_share_fraction             NUMERIC(9,8) NOT NULL DEFAULT 1,
     pir_flag_no                     TEXT,
     -- Sidewalk that stays as it is, drawn for context: never billed, assessed or claimed (pilot sweep #3, migrations/066)
     is_existing                     BOOLEAN NOT NULL DEFAULT false,

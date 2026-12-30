@@ -190,9 +190,9 @@ class TestRemeshRules:
             in REMESH
 
     def test_shares_are_by_area_by_largest_remainder_summing_to_one(self):
-        assert "(10000 - w.n) * CASE WHEN w.total > 0 THEN w.c / w.total ELSE 1.0 / w.n END AS raw" in REMESH
-        assert ("<= (10000 - r.n) - sum(floor(r.raw)) OVER (PARTITION BY r.measurement_id) THEN 1 ELSE 0 END) "
-                "/ 10000.0)::numeric(5,4) AS share") in REMESH
+        assert "(100000000 - w.n) * CASE WHEN w.total > 0 THEN w.c / w.total ELSE 1.0 / w.n END AS raw" in REMESH
+        assert ("<= (100000000 - r.n) - sum(floor(r.raw)) OVER (PARTITION BY r.measurement_id) THEN 1 ELSE 0 END) "
+                "/ 100000000.0)::numeric(9,8) AS share") in REMESH
 
     def test_a_bundles_deductions_are_its_members_covers_of_1_sf_or_more(self):
         assert MIN_DEDUCTION_SF == 1
@@ -349,19 +349,22 @@ class TestBundleStatements:
 
     def test_forming_checks_every_flag_again_and_writes_it_all_at_once(self):
         sql, params = self.statement(lambda: form_bundle(PAGE_ID, [flag_id(1), flag_id(2)], ("4in", None), True,
-                                                         [{"L": 10, "W": 5}], Decimal("50.00"), ADMIN_ID))
+                                                         ("component_rectangles", {"rectangles": [{"L": 10, "W": 5}]}),
+                                                         Decimal("50.00"), ADMIN_ID))
         assert ("WHERE x.id = ANY(%s::uuid[]) AND x.pir_page_id = %s AND x.deleted_at IS NULL AND x.claimed_by_idr_id "
                 "IS NULL AND src.surveyed_is_assessable IS NULL AND src.retired_at IS NULL") in sql
         assert "HAVING count(*) = cardinality(%s::uuid[])" in sql  # all of them, or nothing
-        assert ("SELECT o.measurement_id, o.pir_id, 'component_rectangles', %s::jsonb, %s::numeric") in sql
+        assert ("SELECT o.measurement_id, o.pir_id, %s::text, %s::jsonb, %s::numeric") in sql
         assert "c.area_sf >= 1" in sql and "ORDER BY c.flag_id::text, c.kind, c.source_id::text" in sql
         assert "SET measurement_id = s.measurement_id, area_share_fraction = s.share FROM rm_shares s" in sql
         assert "SET retired_at = now()" in sql and "'bundle formed'" in sql
-        assert params[0] == ADMIN_ID and params[6].obj == {"rectangles": [{"L": 10, "W": 5}]}
-        assert params[7] == Decimal("50.00") and params[8:] == (None, "4in", True)
+        assert params[0] == ADMIN_ID and params[6] == "component_rectangles"
+        assert params[7].obj == {"rectangles": [{"L": 10, "W": 5}]}
+        assert params[8] == Decimal("50.00") and params[9:] == (None, "4in", True)
 
     def test_forming_takes_no_needs_remeasure(self):
-        sql, _ = self.statement(lambda: form_bundle(PAGE_ID, [flag_id(1)], ("4in", None), True, [], Decimal(0), ADMIN_ID))
+        sql, _ = self.statement(lambda: form_bundle(PAGE_ID, [flag_id(1)], ("4in", None), True,
+                                                    ("component_rectangles", {"rectangles": []}), Decimal(0), ADMIN_ID))
         assert "needs_remeasure" not in sql  # the column's default, false: the OE just measured it
 
     def test_breaking_up_gives_each_member_its_own_and_retires_the_bundle_as_it_stood(self):

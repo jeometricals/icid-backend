@@ -1,5 +1,5 @@
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any
+from typing import Any, Union
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -12,13 +12,22 @@ from api.queries.flag_measurements import (
     update_measurement,
 )
 from api.queries.flags import get_flag
+from api.queries.pir_pages import get_page
 from api.schemas.auth import UserOut
-from api.schemas.flag_measurement import BundleIn, MeasurementOut, MeasurementPatch, MeasurementResponse
+from api.schemas.flag_measurement import (
+    BundleIn,
+    MeasurementOut,
+    MeasurementPatch,
+    MeasurementResponse,
+    OuterDimensions,
+    PolygonOutline,
+)
 from api.services.auth import current_user, measurement_member, no_demo_pir_writes, pir_page_member
 from api.services.construction_sketch import placed_outline
 from api.services.corner_quadrant import CORNER_QUADRANT, NOT_BUNDLED_MESSAGE
 from api.services.flag_classification import share_drift
 from api.services.measurement_bundles import classification_problem, unconnected
+from api.services.polygon_outline import COMPONENT_RECTANGLES, POLYGON_WITH_ARCS, OutlineError, check_outline
 from api.v1._shared import PAGE_CHAIN, PAGE_DELETED, refuse_deleted_chain, require_roles
 
 # Measurement bundles (Slice Y3b-2): forming one on a page, and reading and breaking up one by id
@@ -28,6 +37,10 @@ router = APIRouter(prefix="/v1/measurements", tags=["Measurements"], dependencie
 # Who bundles, reads and breaks up measurements: they change what homeowners and contractors are measured at
 MEASUREMENT_ROLES = ("oe", "re")
 CENT = Decimal("0.01")
+# What flag_measurements.outer_area (NUMERIC(10,2)) holds
+MAX_OUTER_AREA = Decimal("100000000")
+NO_SCALE = "Set the scale of PIR page {} first"
+SHAPE_KEPT = "A bundle keeps the kind of outline it was formed with: break it up and bundle its flags again to change it"
 
 
 # An existing flag (pilot sweep #3) is sidewalk that stays: never measured for billing, so never bundled
@@ -87,6 +100,42 @@ def outer_area(rectangles: list[dict[str, float]]) -> Decimal:
                for r in rectangles)
 
 
+def _measured(outline: Union[OuterDimensions, PolygonOutline], page: dict[str, Any]) -> tuple[tuple[str, dict[str, Any]], Decimal]:
+    """
+    An outline as a bundle keeps it, and its area: rectangles summed, a drawn polygon checked and measured at its page's scale (check_outline).
+    Takes the outline sent and the page it is on (page_number, scale_px_per_ft).
+    Returns ((outer_shape, outer_dimensions), square feet); raises 400 for a page without a scale and 422 for a polygon that isn't a simple closed shape.
+    """
+    if isinstance(outline, OuterDimensions):
+        rectangles = [rectangle.model_dump() for rectangle in outline.rectangles]
+        return (COMPONENT_RECTANGLES, {"rectangles": rectangles}), outer_area(rectangles)
+    if not page["scale_px_per_ft"]:
+        raise HTTPException(status_code=400, detail=NO_SCALE.format(page["page_number"]))
+    try:
+        dimensions, area = check_outline([vertex.model_dump() for vertex in outline.vertices],
+                                         [segment.model_dump(by_alias=True) for segment in outline.segments],
+                                         page["scale_px_per_ft"])
+    except OutlineError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    if area >= MAX_OUTER_AREA:
+        raise HTTPException(status_code=422, detail="An outline that large can't be measured")
+    return (POLYGON_WITH_ARCS, dimensions), area
+
+
+def _page_of(found: dict[str, Any]) -> dict[str, Any]:
+    """
+    The page a bundle is on, by its live flags.
+    Takes the bundle (get_measurement).
+    Returns the page dict; raises 409 when it has no live flag on a page any more.
+    """
+    page_id = next((member["pir_page_id"] for member in found["members"]
+                    if member["deleted_at"] is None and member["pir_page_id"]), None)
+    page = None if page_id is None else get_page(page_id)
+    if page is None:
+        raise HTTPException(status_code=409, detail="The bundle changed meanwhile; read it again")
+    return page
+
+
 def _refuse_unless_open(found: dict[str, Any]) -> None:
     """
     Refuse a measurement that isn't a live bundle open to change.
@@ -121,9 +170,9 @@ def _refuse_unless_changeable(found: dict[str, Any], new_outline: bool) -> None:
 def bundle_flags(pir_page_id: UUID, body: BundleIn, page: dict = Depends(_page_writer),
                  user: UserOut = Depends(current_user)) -> MeasurementResponse:
     """
-    Bundle a page's flags into one measurement (Slice Y3b-2): two or more live, unclaimed flags in solo measurements, of one thickness and pay item (assessable and non-assessable ones together, each keeping its own assessment), sharing edges in one chain (within 0.1 ft). The measurement is the outline the OE measured (1 to 3 rectangles, outer_area their sum, needs_remeasure false), its deductions the flags' areas and subtracted features of 1 SF or more; each flag takes a share by its own area. In one statement, which checks the flags again. For an OE or RE on the project, or an admin; not a demo user.
+    Bundle a page's flags into one measurement (Slice Y3b-2): two or more live, unclaimed flags in solo measurements, of one thickness and pay item (assessable and non-assessable ones together, each keeping its own assessment), sharing edges in one chain (within 0.1 ft). The measurement is the outline the OE measured (1 to 3 rectangles, outer_area their sum, or, with outer_shape polygon_with_arcs, a polygon drawn on the page, outer_area its own; needs_remeasure false), its deductions the flags' areas and subtracted features of 1 SF or more; each flag takes a share by its own area. In one statement, which checks the flags again. For an OE or RE on the project, or an admin; not a demo user.
     Takes the page's id as a path parameter, the flags' ids and the outline in the body, the page (loaded by _page_writer) and the user.
-    Returns a MeasurementResponse (201) with the bundle and its members; raises 400 for a flag that can't be bundled (each case named) or a page that is deleted or has no scale, 403 for a demo user or a user without the role, 404 for an unknown page, 409 when the flags changed meanwhile and 422 for a malformed body, a corner-quadrant flag (Slice Y5: never bundled) or an existing one (pilot sweep #3: never billed).
+    Returns a MeasurementResponse (201) with the bundle and its members; raises 400 for a flag that can't be bundled (each case named) or a page that is deleted or has no scale, 403 for a demo user or a user without the role, 404 for an unknown page, 409 when the flags changed meanwhile and 422 for a malformed body, a drawn outline that isn't a simple closed shape, a corner-quadrant flag (Slice Y5: never bundled) or an existing one (pilot sweep #3: never billed).
     """
     if page["deleted_at"] is not None:
         raise HTTPException(status_code=400, detail=PAGE_DELETED)
@@ -135,7 +184,7 @@ def bundle_flags(pir_page_id: UUID, body: BundleIn, page: dict = Depends(_page_w
     if twice is not None:
         raise HTTPException(status_code=400, detail=f"Flag {twice} is listed twice")
     if not page["scale_px_per_ft"]:
-        raise HTTPException(status_code=400, detail=f"Set the scale of PIR page {page['page_number']} first")
+        raise HTTPException(status_code=400, detail=NO_SCALE.format(page["page_number"]))
 
     neighbours = list_remesh_neighbours(pir_page_id)
     if neighbours is None:
@@ -171,9 +220,9 @@ def bundle_flags(pir_page_id: UUID, body: BundleIn, page: dict = Depends(_page_w
         raise HTTPException(status_code=400, detail=", ".join(_name(flag) for flag in apart)
                             + (" doesn't" if len(apart) == 1 else " don't") + " abut the rest")
 
-    rectangles = [rectangle.model_dump() for rectangle in body.outer_dimensions.rectangles]
+    outline, area = _measured(body.outer_dimensions, page)
     rows = form_bundle(pir_page_id, ids, (flags[0]["surveyed_thickness"], flags[0]["pay_item_id"]),
-                       any(flag["surveyed_is_assessable"] for flag in flags), rectangles, outer_area(rectangles), user.uuid)
+                       any(flag["surveyed_is_assessable"] for flag in flags), outline, area, user.uuid)
     if rows is None:
         raise HTTPException(status_code=500, detail="Failed to form the bundle")
     if not rows:
@@ -198,27 +247,34 @@ def get_measurement_record(found: dict = Depends(_measurement_user)) -> Measurem
 def update_measurement_record(measurement_id: UUID, body: MeasurementPatch, found: dict = Depends(_measurement_user),
                               user: UserOut = Depends(current_user)) -> MeasurementResponse:
     """
-    Mark a bundle re-measured (Slice Y4a): {needs_remeasure: false}, and/or a new outline the OE measured ({outer_dimensions: {rectangles}}, outer_area their sum); either way needs_remeasure is cleared, since a new outline is the re-measurement. In one statement, each change a measurement_edits row by the user. A frozen bundle (a member claimed) can be marked re-measured but its outline can't change. For an OE or RE on its project, or an admin; not a demo user.
+    Mark a bundle re-measured (Slice Y4a): {needs_remeasure: false}, and/or a new outline the OE measured ({outer_dimensions: {rectangles}}, outer_area their sum, or {vertices, segments} for a bundle drawn as a polygon: a bundle keeps its outer_shape); either way needs_remeasure is cleared, since a new outline is the re-measurement. In one statement, each change a measurement_edits row by the user. A frozen bundle (a member claimed) can be marked re-measured but its outline can't change. For an OE or RE on its project, or an admin; not a demo user.
     Takes the measurement's id as a path parameter, the fields in the body, the measurement (loaded by _measurement_user) and the user.
-    Returns a MeasurementResponse with the bundle as it now is; raises 400 for an empty body or a solo measurement, 403 for a demo user or a user without the role, 404 for an unknown or retired one, 409 for a new outline on a frozen bundle (also when it changed meanwhile) and 422 for a malformed body.
+    Returns a MeasurementResponse with the bundle as it now is; raises 400 for an empty body or a solo measurement, 403 for a demo user or a user without the role, 404 for an unknown or retired one, 409 for a new outline on a frozen bundle (also when it changed meanwhile) and 422 for a malformed body, another outer_shape than the bundle's or a drawn outline that isn't a simple closed shape.
     """
     if body.needs_remeasure is None and body.outer_dimensions is None:
         raise HTTPException(status_code=400, detail="Send needs_remeasure: false, outer_dimensions, or both")
-    rectangles = None if body.outer_dimensions is None else [r.model_dump() for r in body.outer_dimensions.rectangles]
-    _refuse_unless_changeable(found, rectangles is not None)
-    rows = update_measurement(measurement_id, rectangles, None if rectangles is None else outer_area(rectangles),
-                              user.uuid)
+    remeasured = body.outer_dimensions is not None
+    _refuse_unless_changeable(found, remeasured)
+    sent = body.outer_shape
+    if remeasured:
+        sent = COMPONENT_RECTANGLES if isinstance(body.outer_dimensions, OuterDimensions) else POLYGON_WITH_ARCS
+    if sent is not None and sent != found["outer_shape"]:
+        raise HTTPException(status_code=422, detail=SHAPE_KEPT)
+    outline, area = None, None
+    if remeasured:
+        outline, area = _measured(body.outer_dimensions, _page_of(found) if sent == POLYGON_WITH_ARCS else {})
+    rows = update_measurement(measurement_id, outline, area, user.uuid)
     if rows is None:
         raise HTTPException(status_code=500, detail="Failed to update the measurement")
     latest = get_measurement(measurement_id)
     if not rows:
         # Retired, or claimed, meanwhile
         if latest is not None:
-            _refuse_unless_changeable(latest, rectangles is not None)
+            _refuse_unless_changeable(latest, remeasured)
         raise HTTPException(status_code=409, detail="The bundle changed meanwhile; read it again")
     if latest is None:
         raise HTTPException(status_code=500, detail="Failed to read the measurement")
-    return _out(latest, "Bundle re-measured" if rectangles is not None else "Bundle marked re-measured")
+    return _out(latest, "Bundle re-measured" if remeasured else "Bundle marked re-measured")
 
 
 @router.delete("/{measurement_id}", status_code=204, response_class=Response)

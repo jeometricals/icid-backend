@@ -41,11 +41,16 @@ _DEDUCTION = """jsonb_build_object('type', c.kind, 'area_sf', c.area_sf, 'source
 _DEDUCTION_ORDER = "c.flag_id::text, c.kind, c.source_id::text"
 
 
+# A whole measurement in the smallest part a flag's share is kept in (flags.area_share_fraction, 8 places)
+_SHARE_UNITS = 100000000
+
+
 def _shares_ctes(members: str) -> str:
     """
     The CTEs that share measurements among their members by area: each member's computed_quantity over the members'
-    total (equally when that is 0), to 4 places by largest remainder (every member at least 0.0001), so a
-    measurement's shares sum to exactly 1.0000.
+    total (equally when that is 0), to 8 places by largest remainder (every member at least 0.00000001),
+    so a measurement's shares sum to exactly 1 and equal parts of it come back to each flag's own area to the cent
+    (Phase 2b, migration 068; 4 places before).
     Takes the SELECT of the members (flag_id, measurement_id, old_share, computed); written here, never from a request.
     Returns the CTEs rm_weights, rm_raw and rm_shares (flag_id, measurement_id, old_share, share), with no leading
     comma.
@@ -58,7 +63,7 @@ def _shares_ctes(members: str) -> str:
             WINDOW w AS (PARTITION BY m.measurement_id)
         ),
         rm_raw AS (
-            SELECT w.*, (10000 - w.n) * CASE WHEN w.total > 0 THEN w.c / w.total ELSE 1.0 / w.n END AS raw
+            SELECT w.*, ({_SHARE_UNITS} - w.n) * CASE WHEN w.total > 0 THEN w.c / w.total ELSE 1.0 / w.n END AS raw
             FROM rm_weights w
         ),
         rm_shares AS MATERIALIZED (
@@ -66,8 +71,8 @@ def _shares_ctes(members: str) -> str:
                    ((1 + floor(r.raw)
                      + CASE WHEN row_number() OVER (PARTITION BY r.measurement_id
                                                     ORDER BY r.raw - floor(r.raw) DESC, r.flag_id)
-                                 <= (10000 - r.n) - sum(floor(r.raw)) OVER (PARTITION BY r.measurement_id)
-                            THEN 1 ELSE 0 END) / 10000.0)::numeric(5,4) AS share
+                                 <= ({_SHARE_UNITS} - r.n) - sum(floor(r.raw)) OVER (PARTITION BY r.measurement_id)
+                            THEN 1 ELSE 0 END) / {_SHARE_UNITS}.0)::numeric(9,8) AS share
             FROM rm_raw r
         )"""
 
@@ -312,7 +317,7 @@ def remesh_ctes(editor: str = "NULL::uuid", written: Optional[str] = None) -> st
         ),
         rm_flags AS (
             SELECT p.flag_id, p.to_id AS measurement_id,
-                   (CASE WHEN p.action = 'fresh' THEN 1 ELSE COALESCE(s.share, p.old_share) END)::numeric(5,4) AS share
+                   (CASE WHEN p.action = 'fresh' THEN 1 ELSE COALESCE(s.share, p.old_share) END)::numeric(9,8) AS share
             FROM rm_plan p
             LEFT JOIN rm_shares s ON s.flag_id = p.flag_id
         ),
@@ -375,18 +380,19 @@ REASON_UNBUNDLE = "bundle broken up"
 
 
 def form_bundle(pir_page_id: UUID, flag_ids: list[UUID], classification: tuple[Any, Any], any_assessable: bool,
-                rectangles: list[dict[str, Any]], outer_area: Decimal, editor_uuid: UUID) -> Optional[list[dict[str, Any]]]:
+                outline: tuple[str, dict[str, Any]], outer_area: Decimal, editor_uuid: UUID) -> Optional[list[dict[str, Any]]]:
     """
-    Bundle flags into one measurement, in one statement (Slice Y3b-2): a new measurement of the outer dimensions measured
-    (component_rectangles, outer_area their sum, needs_remeasure false), carrying the flags' classification and as
+    Bundle flags into one measurement, in one statement (Slice Y3b-2): a new measurement of the outline measured
+    (component_rectangles or, since Phase 2b, polygon_with_arcs; needs_remeasure false), carrying the flags' classification and as
     deductions their covers of MIN_DEDUCTION_SF or more; the flags take it, shared by area (_shares_ctes); their solo
     measurements are retired; every move is a measurement_edits row by the editor. Writes nothing unless every flag is
     still live, on the page, unclaimed, in a live solo measurement and of the classification given.
     Takes the page's id, the flags' ids (each once), their classification (thickness, pay item id), whether
-    any is assessable, the rectangles ([{L, W}], 1 to 3), their total area and the editing user's uuid.
+    any is assessable, the outline (its outer_shape and outer_dimensions, checked), its area and the editing user's uuid.
     Returns [{measurement_id}] for the bundle formed, [] when the flags changed meanwhile, or None on failure.
     """
     thickness, pay_item = classification
+    shape, dimensions = outline
     sql = f"""
         WITH bd_editor AS (
             SELECT %s::uuid AS uuid
@@ -417,7 +423,7 @@ def form_bundle(pir_page_id: UUID, flag_ids: list[UUID], classification: tuple[A
             INSERT INTO icid.flag_measurements (measurement_id, pir_id, outer_shape, outer_dimensions, outer_area,
                                                 deductions, pay_item_id, surveyed_thickness, surveyed_is_assessable,
                                                 created_by)
-            SELECT o.measurement_id, o.pir_id, 'component_rectangles', %s::jsonb, %s::numeric,
+            SELECT o.measurement_id, o.pir_id, %s::text, %s::jsonb, %s::numeric,
                    COALESCE((SELECT jsonb_agg({_DEDUCTION} ORDER BY {_DEDUCTION_ORDER})
                              FROM bd_covers c WHERE c.area_sf >= {MIN_DEDUCTION_SF}), '[]'::jsonb),
                    %s::uuid, %s::text, %s::boolean, (SELECT uuid FROM bd_editor)
@@ -456,7 +462,7 @@ def form_bundle(pir_page_id: UUID, flag_ids: list[UUID], classification: tuple[A
         CROSS JOIN (SELECT count(*) FROM bd_edits) AS edits;
     """
     ids = list(flag_ids)
-    params = (editor_uuid, ids, pir_page_id, thickness, pay_item, ids, Jsonb({"rectangles": rectangles}),
+    params = (editor_uuid, ids, pir_page_id, thickness, pay_item, ids, shape, Jsonb(dimensions),
               outer_area, pay_item, thickness, any_assessable)
     return run_query(sql, params)
 
@@ -567,15 +573,15 @@ def get_measurement(measurement_id: UUID) -> Optional[dict[str, Any]]:
 REASON_REMEASURED = "re-measured"
 
 
-def update_measurement(measurement_id: UUID, rectangles: Optional[list[dict[str, Any]]], outer_area: Optional[Decimal],
+def update_measurement(measurement_id: UUID, outline: Optional[tuple[str, dict[str, Any]]], outer_area: Optional[Decimal],
                        editor_uuid: UUID) -> Optional[list[dict[str, Any]]]:
     """
-    Mark a bundle re-measured, in one statement (Slice Y4a): its outline, when given, replaced by the rectangles
-    measured (outer_area their sum), and needs_remeasure cleared either way; each field it changes a measurement_edits
-    row by the editor. Writes nothing unless it is still a live bundle, and, for a new outline, has no member claimed
+    Mark a bundle re-measured, in one statement (Slice Y4a): its outline, when given, replaced by the one
+    measured (of the shape it has: a bundle's outer_shape never changes, Phase 2b), and needs_remeasure cleared either way; each field it changes a measurement_edits
+    row by the editor. Writes nothing unless it is still a live bundle, and, for a new outline, is of that shape and has no member claimed
     (a frozen bundle's figures never change).
-    Takes the bundle's id, the rectangles ([{L, W}], 1 to 3; None to keep the outline), their total area (None with
-    them) and the editing user's uuid.
+    Takes the bundle's id, the outline (its outer_shape and outer_dimensions, checked; None to keep it), its area (None with
+    it) and the editing user's uuid.
     Returns [{measurement_id}] when written, [] when it no longer may be, or None on failure.
     """
     sql = f"""
@@ -586,12 +592,11 @@ def update_measurement(measurement_id: UUID, rectangles: Optional[list[dict[str,
             SELECT fm.*
             FROM icid.flag_measurements fm
             WHERE fm.measurement_id = %s AND {BUNDLED} AND fm.retired_at IS NULL
-              AND (%s::jsonb IS NULL OR NOT {_HAS_CLAIMED.format(id="fm.measurement_id")})
+              AND (%s::text IS NULL OR (fm.outer_shape = %s::text AND NOT {_HAS_CLAIMED.format(id="fm.measurement_id")}))
         ),
         me_new AS (
             UPDATE icid.flag_measurements fm
-            SET outer_shape = CASE WHEN %s::jsonb IS NULL THEN fm.outer_shape ELSE 'component_rectangles' END,
-                outer_dimensions = COALESCE(%s::jsonb, fm.outer_dimensions),
+            SET outer_dimensions = COALESCE(%s::jsonb, fm.outer_dimensions),
                 outer_area = COALESCE(%s::numeric, fm.outer_area),
                 needs_remeasure = false, updated_at = now(), updated_by = (SELECT uuid FROM me_editor)
             FROM me
@@ -614,5 +619,37 @@ def update_measurement(measurement_id: UUID, rectangles: Optional[list[dict[str,
         )
         SELECT n.measurement_id FROM me_new n CROSS JOIN (SELECT count(*) FROM me_edits) AS edits;
     """
-    outline = None if rectangles is None else Jsonb({"rectangles": rectangles})
-    return run_query(sql, (editor_uuid, measurement_id, outline, outline, outline, outer_area))
+    shape, dimensions = outline or (None, None)
+    return run_query(sql, (editor_uuid, measurement_id, shape, shape,
+                           None if dimensions is None else Jsonb(dimensions), outer_area))
+
+
+REASON_RESCALED = "page scale changed"
+
+
+def stale_outlines_ctes(pages: str) -> str:
+    """
+    The CTEs that mark a page's polygon outlines to be measured again when its scale changes (Phase 2b): they are kept in
+    page pixels, so their feet follow the scale while the outer area stays as it was measured. Rectangles are in feet and
+    aren't touched. Each a measurement_edits row, without an editor.
+    Takes the name of the statement's CTE holding the pages as written (pir_page_id, scale_px_per_ft).
+    Returns the CTEs so_stale and so_edits, with no leading comma.
+    """
+    return f"""
+        so_stale AS (
+            UPDATE icid.flag_measurements fm
+            SET needs_remeasure = true, updated_at = now()
+            FROM {pages} written
+            JOIN icid.pir_pages was ON was.pir_page_id = written.pir_page_id
+            WHERE fm.outer_shape = 'polygon_with_arcs' AND fm.retired_at IS NULL AND NOT fm.needs_remeasure
+              AND was.scale_px_per_ft IS DISTINCT FROM written.scale_px_per_ft
+              AND EXISTS (SELECT 1 FROM icid.flags f WHERE f.measurement_id = fm.measurement_id
+                          AND f.pir_page_id = written.pir_page_id AND f.deleted_at IS NULL)
+            RETURNING fm.measurement_id
+        ),
+        so_edits AS (
+            INSERT INTO icid.measurement_edits (measurement_id, field_path, old_value, new_value, reason)
+            SELECT s.measurement_id, 'needs_remeasure', 'false'::jsonb, 'true'::jsonb, '{REASON_RESCALED}'
+            FROM so_stale s
+            RETURNING edit_id
+        )"""

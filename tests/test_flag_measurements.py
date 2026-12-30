@@ -142,7 +142,7 @@ def test_the_schema_has_the_measurement_and_its_columns():
     flags = flags[:flags.index("\n);\n")]
     assert schema.index("CREATE TABLE icid.flag_measurements") < schema.index("CREATE TABLE icid.flags (")
     assert "measurement_id                  UUID NOT NULL REFERENCES icid.flag_measurements(measurement_id)" in flags
-    assert "area_share_fraction             NUMERIC(5,4) NOT NULL DEFAULT 1.0000" in flags
+    assert "area_share_fraction             NUMERIC(9,8) NOT NULL DEFAULT 1" in flags
     assert "outer_area        NUMERIC(10,2) NOT NULL" in schema
     assert ("CREATE UNIQUE INDEX uq_flags_page_pir_flag_no\n    ON icid.flags (pir_page_id, pir_flag_no) "
             "WHERE pir_flag_no IS NOT NULL AND deleted_at IS NULL;") in schema

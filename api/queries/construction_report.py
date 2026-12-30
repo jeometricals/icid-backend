@@ -80,7 +80,7 @@ def get_report_header(property_id: UUID, idr_id: UUID) -> Optional[dict[str, Any
 # A flag's bundle (Slice Y3b-2), from its measurement (fm): NULL for a solo one, else its id, outline, outer area, how
 # many flags it measures and its deductions, each named by its area's reason or its feature's type ('what')
 _BUNDLE = """CASE WHEN fm.surveyed_is_assessable IS NOT NULL THEN jsonb_build_object(
-                'measurement_id', fm.measurement_id, 'outer_dimensions', fm.outer_dimensions,
+                'measurement_id', fm.measurement_id, 'outer_shape', fm.outer_shape, 'outer_dimensions', fm.outer_dimensions,
                 'outer_area', fm.outer_area,
                 'members', (SELECT count(*) FROM icid.flags member WHERE member.measurement_id = fm.measurement_id),
                 'deductions', COALESCE((

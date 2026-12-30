@@ -28,6 +28,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Optional
 
 from api.services.corner_quadrant import corner_quadrant_terms
+from api.services.polygon_outline import COMPONENT_RECTANGLES, POLYGON_WITH_ARCS, outline_summary
 
 ZERO = Decimal(0)
 # The calculations panel's words for an assessable flag's part outside its page's sidewalk strip (Slice Y2)
@@ -234,10 +235,32 @@ def _sf(value: Any) -> str:
     return f"{Decimal(str(value)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP):,.2f}"
 
 
+def outline_lines(bundle: dict[str, Any]) -> list[str]:
+    """
+    A bundle's outline as its derivation starts: each measured rectangle (Component A, B, C and their total when more
+    than one), or a drawn polygon in one line (Phase 2b).
+    Takes the bundle (outer_shape, outer_dimensions, outer_area).
+    Returns the lines; raises ValueError for a shape it doesn't know, so none prints without its derivation.
+    """
+    shape, dimensions = bundle["outer_shape"], bundle["outer_dimensions"]
+    if shape == POLYGON_WITH_ARCS:
+        return [f"{outline_summary(dimensions)}: area = {_sf(bundle['outer_area'])} SF"]
+    if shape != COMPONENT_RECTANGLES:
+        raise ValueError(f"No derivation for a bundle outline of shape {shape}")
+    rectangles = dimensions["rectangles"]
+    lines = []
+    for index, rectangle in enumerate(rectangles):
+        area = Decimal(str(rectangle["L"])) * Decimal(str(rectangle["W"]))
+        name = f"Component {chr(65 + index)}: " if len(rectangles) > 1 else ""
+        lines.append(f"{name}{_length(rectangle['L'])} x {_length(rectangle['W'])} = {_sf(area)} SF")
+    if len(rectangles) > 1:
+        lines.append(f"Total: {_sf(bundle['outer_area'])} SF")
+    return lines
+
+
 def bundle_calc(number: int, members: list[dict[str, Any]], labels: dict[str, str]) -> BundleCalc:
     """
-    A bundle as the calculations show it (Slice Y3b-2): each measured rectangle (Component A, B, C and their total
-    when more than one), each deduction with the flag it came from (when that flag is in the report), the net (the outer
+    A bundle as the calculations show it (Slice Y3b-2): its outline (outline_lines), each deduction with the flag it came from (when that flag is in the report), the net (the outer
     area less the deductions, never below 0), and, when the report holds only some of its flags, "This IDR: Flags 1, 3
     = <their quantities> SF".
     Takes its number, its flags in the report (list_report_flags rows, all of one bundle) and their labels.
@@ -246,14 +269,7 @@ def bundle_calc(number: int, members: list[dict[str, Any]], labels: dict[str, st
     bundle = members[0]["bundle"]
     in_report = {str(flag["id"]): labels.get(f"flag:{flag['id']}", "") for flag in members}
     ranges = flag_ranges(list(in_report.values()))
-    rectangles = bundle["outer_dimensions"].get("rectangles", [])
-    lines = []
-    for index, rectangle in enumerate(rectangles):
-        area = Decimal(str(rectangle["L"])) * Decimal(str(rectangle["W"]))
-        name = f"Component {chr(65 + index)}: " if len(rectangles) > 1 else ""
-        lines.append(f"{name}{_length(rectangle['L'])} x {_length(rectangle['W'])} = {_sf(area)} SF")
-    if len(rectangles) > 1:
-        lines.append(f"Total: {_sf(bundle['outer_area'])} SF")
+    lines = outline_lines(bundle)
     deducted = ZERO
     for deduction in bundle["deductions"]:
         what = (deduction.get("what") or deduction["type"]).replace("_", " ").capitalize()
