@@ -63,7 +63,7 @@ _IN_SCOPE = f"({_LIVE} AND (rs.property_id IS NOT NULL OR a.action = 'include'))
 _CLAIMED = "s.claimed_by_idr_id = i.idr_id"
 _ORDER = """
         ORDER BY COALESCE(p.address, p.intersection_street_1 || ' & ' || p.intersection_street_2), p.quadrant,
-                 pg.page_number, s.created_at"""
+                 pg.page_number, s.created_at, s.segment_id"""
 # A segment drawn now, for a statement elsewhere reading s, pg, pir and p as this module does
 LIVE_SEGMENT = _LIVE
 # The segments of a project an open IDR has attributed to it and none has claimed, each once: in its scope and not

@@ -50,7 +50,7 @@ def list_pirs_for_property(property_id: UUID, include_deleted: bool = False) -> 
         + """
         FROM icid.pirs pir
         WHERE pir.property_id = %s AND (%s OR pir.deleted_at IS NULL)
-        ORDER BY pir.digitized_at DESC;"""
+        ORDER BY pir.digitized_at DESC, pir.id;"""
     )
     return run_query(sql, (property_id, include_deleted))
 

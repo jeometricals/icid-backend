@@ -88,6 +88,6 @@ def list_corner_ramps(corner_id: UUID) -> Optional[list[dict[str, Any]]]:
         FROM icid.properties p
         LEFT JOIN icid.ped_ramp_attributes a ON a.property_id = p.id
         WHERE p.corner_id = %s AND p.deleted_at IS NULL
-        ORDER BY p.quadrant, p.ramp_type, p.created_at;"""
+        ORDER BY p.quadrant, p.ramp_type, p.created_at, p.id;"""
     return run_query(sql, (corner_id,))
 

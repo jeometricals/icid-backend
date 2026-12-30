@@ -149,7 +149,7 @@ class TestListPropertyPirs:
         assert response.status_code == 200
         assert [p["id"] for p in response.json()["data"]] == [str(OTHER_PIR_ID), str(PIR_ID)]
         sql, params = run.call_args.args
-        assert "(%s OR pir.deleted_at IS NULL)" in sql and "ORDER BY pir.digitized_at DESC;" in sql
+        assert "(%s OR pir.deleted_at IS NULL)" in sql and "ORDER BY pir.digitized_at DESC, pir.id;" in sql
         assert params == (PROPERTY_ID, True)
 
     def test_by_default_only_the_live_one(self, admin_client):

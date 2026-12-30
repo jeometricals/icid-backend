@@ -175,7 +175,7 @@ def list_flags(pir_id: UUID, include_deleted: bool = False) -> Optional[list[dic
         + _FROM
         + """
         WHERE f.pir_id = %s AND (%s OR (f.deleted_at IS NULL AND pg.deleted_at IS NULL))
-        ORDER BY f.display_order, f.created_at;"""
+        ORDER BY f.display_order, f.created_at, f.id;"""
     )
     return run_query(sql, (pir_id, include_deleted))
 
@@ -193,7 +193,7 @@ def list_flags_for_page(pir_page_id: UUID) -> Optional[list[dict[str, Any]]]:
         + _FROM
         + """
         WHERE f.pir_page_id = %s AND f.deleted_at IS NULL
-        ORDER BY f.display_order, f.created_at;"""
+        ORDER BY f.display_order, f.created_at, f.id;"""
     )
     return run_query(sql, (pir_page_id,))
 

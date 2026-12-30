@@ -551,7 +551,7 @@ def get_measurement(measurement_id: UUID) -> Optional[dict[str, Any]]:
                        'area_share_fraction', f.area_share_fraction, 'computed_quantity', f.computed_quantity,
                        'original_dimensions', f.original_dimensions,
                        'quantity', {FLAG_QUANTITY}, 'claimed_by_idr_id', f.claimed_by_idr_id,
-                       'deleted_at', f.deleted_at) ORDER BY f.display_order, f.created_at)
+                       'deleted_at', f.deleted_at) ORDER BY f.display_order, f.created_at, f.id)
                    FROM icid.flags f{QUANTITY_LATERALS}
                    WHERE f.measurement_id = me.measurement_id
                ), '[]'::jsonb) AS members

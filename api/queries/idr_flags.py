@@ -64,7 +64,7 @@ _CLAIMED = "f.claimed_by_idr_id = i.idr_id"
 # How an IDR's flags are listed: by site, then page, then the order they were drawn in
 _ORDER = """
         ORDER BY COALESCE(p.address, p.intersection_street_1 || ' & ' || p.intersection_street_2), p.quadrant,
-                 pg.page_number, f.display_order, f.created_at"""
+                 pg.page_number, f.display_order, f.created_at, f.id"""
 # A flag drawn now, for a statement elsewhere reading f, pg, pir and p as this module does
 LIVE_FLAG = _LIVE
 # The flags of a project an open IDR (a draft, or one submitted or in review) has attributed to it and none has
