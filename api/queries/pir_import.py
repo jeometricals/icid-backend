@@ -8,7 +8,7 @@ from psycopg.types.json import Jsonb
 from api.db.runner import run_query
 from api.queries._shared import pay_item_in_project
 from api.queries.features import WRITABLE_TYPES as FEATURE_TYPES
-from api.queries.flags import WRITABLE_TYPES as FLAG_TYPES
+from api.queries.flags import CREATE_TYPES as FLAG_TYPES
 from api.queries.flags import solo_measurements_insert
 from api.queries.non_assessable_areas import WRITABLE_TYPES as AREA_TYPES
 from api.queries.pir_annotations import ANNOTATION_TYPES, manual_tax_map_sets, manual_tax_map_values

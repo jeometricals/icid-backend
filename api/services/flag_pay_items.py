@@ -2,7 +2,9 @@
 The pay item a non-assessable flag takes by default (pilot sweep #2): the contractor builds a non-assessable flag like any
 other, so it bills under the sidewalk item of its thickness. Every way a flag becomes non-assessable without a pay item
 applies it: its create and PATCH (default_pay_item_id), the Smart PIR import and the sidewalk strip's auto-flip. A
-corner quadrant, always non-assessable, takes it the same way (pilot sweep #3); an existing flag never has one.
+corner quadrant, always non-assessable, takes it the same way (pilot sweep #3); an existing flag and a tree never have
+one. A flag created with a classification takes it whether it is assessable or not, and a change of classification swaps
+it (Simplified Smart PIR, flag_classification.swapped_pay_item).
 Migration 064 gave the flags drawn before this theirs. A detectable warning unit (DWU, pilot sweep #3 D') takes its own item
 the same way when it is created without one (default_dwu_pay_item_id).
 """
@@ -16,8 +18,9 @@ from api.services.pay_item_units import UnknownUnit, flag_unit, normalize_unit
 
 logger = logging.getLogger(__name__)
 
-# The DDC sidewalk item of each surveyed thickness; a 7" assessed as 4" takes the 4" item
-THICKNESS_PAY_ITEMS = {"4in": "4.13 AAS", "7in": "4.13 BAS", "7in_as_4in": "4.13 AAS"}
+# The DDC sidewalk item of each surveyed thickness; a 7" assessed as 4" is built 7", so it takes
+# the 7" item (Simplified Smart PIR; the 4" one before)
+THICKNESS_PAY_ITEMS = {"4in": "4.13 AAS", "7in": "4.13 BAS", "7in_as_4in": "4.13 BAS"}
 # The DDC item a detectable warning unit bills under, and the one unit it is measured in (its area)
 DWU_PAY_ITEM = "4.13 DE"
 DWU_UNIT = "SF"
@@ -38,13 +41,15 @@ def dwu_unit(raw: Optional[str]) -> Optional[str]:
 def takes_default_pay_item(flag: Any, sent: bool) -> bool:
     """
     Whether a flag being created takes its thickness's pay item: a corner quadrant without one, whatever was sent (pilot
-    sweep #3), or a non-assessable flag sent without a pay_item_id (pilot sweep #2). Never an existing flag.
+    sweep #3), or, sent without a pay_item_id, a non-assessable flag (pilot sweep #2) or one sent with a classification
+    (Simplified Smart PIR). Never an existing flag or a tree.
     Takes the checked flag (a FlagCreate) and whether pay_item_id was sent.
     Returns True or False.
     """
-    if flag.is_existing or flag.pay_item_id is not None:
+    if flag.is_existing or flag.is_tree or flag.pay_item_id is not None:
         return False
-    return flag.shape == "corner_quadrant" or (not flag.surveyed_is_assessable and not sent)
+    return flag.shape == "corner_quadrant" or (
+        not sent and (not flag.surveyed_is_assessable or flag.classification is not None))
 
 
 def sole_pay_item(rows: list[dict[str, Any]], item_no: str) -> Optional[UUID]:

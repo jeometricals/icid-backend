@@ -17,6 +17,7 @@ from api.schemas.flag_measurement import BundleIn, MeasurementOut, MeasurementPa
 from api.services.auth import current_user, measurement_member, no_demo_pir_writes, pir_page_member
 from api.services.construction_sketch import placed_outline
 from api.services.corner_quadrant import CORNER_QUADRANT, NOT_BUNDLED_MESSAGE
+from api.services.flag_classification import share_drift
 from api.services.measurement_bundles import classification_problem, unconnected
 from api.v1._shared import PAGE_CHAIN, PAGE_DELETED, refuse_deleted_chain, require_roles
 
@@ -31,6 +32,8 @@ CENT = Decimal("0.01")
 
 # An existing flag (pilot sweep #3) is sidewalk that stays: never measured for billing, so never bundled
 EXISTING_NOT_BUNDLED = "An existing flag cannot be bundled"
+# Nor is a tree: nothing is built there (Simplified Smart PIR)
+TREE_NOT_BUNDLED = "A tree cannot be bundled"
 
 
 def _page_writer(found: dict = Depends(pir_page_member), user: UserOut = Depends(no_demo_pir_writes)) -> dict:
@@ -55,10 +58,13 @@ def _measurement_user(found: dict = Depends(measurement_member), user: UserOut =
 
 def _out(found: dict[str, Any], message: str) -> MeasurementResponse:
     """
-    Shape a measurement for a response.
+    Shape a measurement for a response, a bundle's members with how far their shares are from their original sizes (share_drift).
     Takes the measurement dict (get_measurement) and the message.
     Returns the MeasurementResponse.
     """
+    if found["bundled"]:
+        found = {**found, "members": [{**member, **share_drift(found["outer_area"], member)}
+                                      for member in found["members"]]}
     return MeasurementResponse(status="success", message=message, data=MeasurementOut.model_validate(found))
 
 
@@ -148,6 +154,8 @@ def bundle_flags(pir_page_id: UUID, body: BundleIn, page: dict = Depends(_page_w
             raise HTTPException(status_code=422, detail=f"{NOT_BUNDLED_MESSAGE}: {_name(flag)}")
         if flag["is_existing"]:
             raise HTTPException(status_code=422, detail=f"{EXISTING_NOT_BUNDLED}: {_name(flag)}")
+        if flag.get("is_tree"):
+            raise HTTPException(status_code=422, detail=f"{TREE_NOT_BUNDLED}: {_name(flag)}")
         if flag["claimed_by_idr_id"] is not None:
             raise HTTPException(status_code=400,
                                 detail=f"{_name(flag)} is claimed by IDR {flag['claimed_by_idr_number']}")

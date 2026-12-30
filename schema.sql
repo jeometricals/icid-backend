@@ -875,6 +875,27 @@ CREATE TABLE icid.flags (
     pir_flag_no                     TEXT,
     -- Sidewalk that stays as it is, drawn for context: never billed, assessed or claimed (pilot sweep #3, migrations/066)
     is_existing                     BOOLEAN NOT NULL DEFAULT false,
+    -- Simplified Smart PIR (migrations/067). is_tree: the whole flag is a tree, never billed, assessed or claimed.
+    -- classification: worked out from is_tree, is_existing and surveyed_thickness; never written
+    is_tree                         BOOLEAN NOT NULL DEFAULT false,
+    classification                  TEXT NOT NULL GENERATED ALWAYS AS (
+        CASE WHEN is_tree THEN 'tree'
+             WHEN is_existing THEN 'existing'
+             WHEN surveyed_thickness IN ('7in', '7in_as_4in') THEN 'constructed_7'
+             ELSE 'constructed_4' END) STORED,
+    -- The shape and dimensions it was first saved with ({shape, dimensions}); NULL for a flag from before 067
+    original_dimensions             JSONB,
+    -- A flag added in the field: the role of whoever added it, and whether an OE, RE or admin stands behind it (until
+    -- then it doesn't bill)
+    added_by_role                   TEXT,
+    added_flag_confirmed            BOOLEAN NOT NULL DEFAULT false,
+    -- An OE, RE or admin's override of surveyed_is_assessable (which carries it), and what it replaced
+    is_assessable_override          BOOLEAN,
+    is_assessable_override_reason   TEXT,
+    is_assessable_override_by       UUID REFERENCES icid.users(uuid),
+    is_assessable_override_at       TIMESTAMPTZ,
+    assessable_before_override      BOOLEAN,
+    non_assessable_reason_before_override TEXT,
     CONSTRAINT chk_flags_display_order CHECK (display_order >= 0),
     CONSTRAINT chk_flags_shape
         CHECK (shape IN ('rectangle', 'trapezoid', 'triangle', 'polygon', 'arc', 'corner_quadrant')),
@@ -900,7 +921,22 @@ CREATE TABLE icid.flags (
         CHECK (pir_flag_no IS NULL OR (pir_flag_no = btrim(pir_flag_no) AND length(pir_flag_no) BETWEEN 1 AND 16)),
     CONSTRAINT chk_flags_existing_unbilled
         CHECK (NOT is_existing OR (pay_item_id IS NULL AND surveyed_is_assessable = false AND claimed_by_idr_id IS NULL)),
-    CONSTRAINT chk_flags_existing_not_corner_quadrant CHECK (NOT (is_existing AND shape = 'corner_quadrant'))
+    CONSTRAINT chk_flags_existing_not_corner_quadrant CHECK (NOT (is_existing AND shape = 'corner_quadrant')),
+    CONSTRAINT chk_flags_tree_unbilled
+        CHECK (NOT is_tree OR (pay_item_id IS NULL AND surveyed_is_assessable = false AND claimed_by_idr_id IS NULL
+                               AND NOT is_existing AND shape <> 'corner_quadrant')),
+    CONSTRAINT chk_flags_added
+        CHECK ((added_by_role IS NULL OR added_by_role IN ('inspector', 'oe', 're', 'admin'))
+               AND (added_in_field OR (added_by_role IS NULL AND NOT added_flag_confirmed))),
+    CONSTRAINT chk_flags_assessable_override CHECK (
+        (is_assessable_override IS NULL AND is_assessable_override_reason IS NULL AND is_assessable_override_by IS NULL
+         AND is_assessable_override_at IS NULL AND assessable_before_override IS NULL
+         AND non_assessable_reason_before_override IS NULL)
+        OR (is_assessable_override IS NOT NULL AND btrim(is_assessable_override_reason) <> ''
+            AND is_assessable_override_reason IS NOT NULL AND is_assessable_override_by IS NOT NULL
+            AND is_assessable_override_at IS NOT NULL AND assessable_before_override IS NOT NULL
+            AND surveyed_is_assessable = is_assessable_override
+            AND NOT is_existing AND NOT is_tree AND shape <> 'corner_quadrant'))
 );
 
 CREATE INDEX idx_flags_pir ON icid.flags (pir_id) WHERE deleted_at IS NULL;
@@ -953,8 +989,8 @@ CREATE TABLE icid.measurement_edits (
 CREATE INDEX idx_measurement_edits_measurement ON icid.measurement_edits (measurement_id, edited_at DESC);
 
 ------------------------------------------------------------
--- FLAG EDITS (Slice Y1.5, migration 059): each change of a flag's surveyed_is_assessable or surveyed_non_assessable_reason,
--- by the sidewalk strip's auto-flip (editor NULL) or a flag edit; rows are only ever added
+-- FLAG EDITS (Slice Y1.5, migration 059): each change of a flag's surveyed_is_assessable or surveyed_non_assessable_reason
+-- (and, since migration 067, its classification, its assessability override and its confirmation), by the sidewalk strip's auto-flip (editor NULL) or a flag edit; rows are only ever added
 ------------------------------------------------------------
 CREATE TABLE icid.flag_edits (
     edit_id       UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -967,7 +1003,8 @@ CREATE TABLE icid.flag_edits (
     editor_stage  TEXT,
     edited_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT chk_flag_edits_field
-        CHECK (field_path IN ('surveyed_is_assessable', 'surveyed_non_assessable_reason')),
+        CHECK (field_path IN ('surveyed_is_assessable', 'surveyed_non_assessable_reason', 'classification',
+                              'is_assessable_override', 'added_flag_confirmed')),
     CONSTRAINT chk_flag_edits_stage CHECK (editor_stage IS NULL OR editor_stage IN ('stage1', 'stage2')),
     CONSTRAINT chk_flag_edits_changed CHECK (old_value IS DISTINCT FROM new_value)
 );

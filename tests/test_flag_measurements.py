@@ -119,6 +119,18 @@ def test_a_deduction_larger_than_its_flags_share_stops_at_0_and_leaves_the_other
     assert bundle_nets("100.00", MIXED, [("A", "30.00")]) == {"A": 0, "B": Decimal("25.00"), "N": Decimal("50.00")}
 
 
+@pytest.mark.parametrize("deductions, nets", [
+    ([("A", "25.00")], {"A": "0", "B": "25.00", "N": "50.00"}),  # exactly its share
+    ([("A", "25.01")], {"A": "0", "B": "25.00", "N": "50.00"}),  # a cent over
+    ([("A", "20.00"), ("A", "20.00")], {"A": "0", "B": "25.00", "N": "50.00"}),  # two that only together pass it
+    ([("A", "60.00"), ("B", "5.00")], {"A": "0", "B": "20.00", "N": "50.00"}),  # past the whole bundle's half
+    ([("A", "99.00"), ("B", "99.00"), ("N", "99.00")], {"A": "0", "B": "0", "N": "0"}),
+], ids=["exact", "a cent over", "two together", "with another's own", "all"])
+def test_what_a_deduction_takes_past_its_flags_share_never_spills_to_the_others(deductions, nets):
+    """Simplified Smart PIR: held with numbers. The excess is dropped, so the flags then bill more than the bundle's net."""
+    assert bundle_nets("100.00", MIXED, deductions) == {flag: Decimal(net) for flag, net in nets.items()}
+
+
 def test_a_flags_deductions_are_read_by_their_source_flag():
     assert ("FROM jsonb_array_elements(fm.deductions) deduction WHERE deduction ->> 'source_flag_id' = f.id::text ) ded"
             in one_line(QUANTITY_LATERALS))

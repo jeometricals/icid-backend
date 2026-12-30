@@ -6,7 +6,7 @@ from uuid import UUID
 
 import pytest
 
-from api.queries.flags import _WRITABLE, get_flag_placement, list_flags, soft_delete_flag, undelete_flag
+from api.queries.flags import _CREATE_TYPES, _UPDATE_TYPES, get_flag_placement, list_flags, soft_delete_flag, undelete_flag
 from tests.conftest import ADMIN_USER_ROW, signed_in
 
 # ---------------------------------------------------------------------------
@@ -55,6 +55,7 @@ FLAG_ROW = {"id": FLAG_ID, "pir_id": PIR_ID, "pir_page_id": PAGE_ID, "property_i
             "added_in_field": False, "shape": "rectangle", "dimensions": {"L": 5.0, "W": 4.0}, "sketch_x": None,
             "sketch_y": None, "rotation": 0.0, "surveyed_mark": "cross", "surveyed_is_assessable": True,
             "surveyed_non_assessable_reason": None, "surveyed_thickness": "4in", "is_constructed": False, "is_existing": False,
+            "is_tree": False, "classification": "constructed_4", "added_flag_confirmed": False,
             "pay_item_id": None, "defect_codes": [], "computed_quantity": Decimal("20.00"), "reported_quantity": None,
             "non_assessable_areas_count": 0, "non_assessable_quantity": Decimal("0"), "subtracted_quantity": Decimal("0"),
             "net_quantity": Decimal("20.00"),
@@ -69,7 +70,7 @@ FORBIDDEN = (403, {"detail": "Admin access required"})
 ON_PROJECT = [{"?column?": 1}]
 
 # Where a write's parameters sit: the writable columns, then the computed area, then (on create) the creator
-AREA = len(_WRITABLE)
+AREA = len(_CREATE_TYPES)
 CREATOR = AREA + 1
 # Where an update's writable values start: after the remesh's intent (10 values) and its editor (Slice Y3b-1)
 UPDATE_OFFSET = 10
@@ -84,8 +85,9 @@ def written(run, call: int = -1) -> dict:
     sql, params = run.call_args_list[call].args
     # An update's values follow the remesh's intent and its editor (Slice Y3b-1)
     offset = UPDATE_OFFSET if "WITH intent AS" in sql else 0
-    values = dict(zip(_WRITABLE, params[offset:]))
-    values["computed_quantity"] = params[offset + AREA]
+    columns = _UPDATE_TYPES if offset else _CREATE_TYPES
+    values = dict(zip(columns, params[offset:]))
+    values["computed_quantity"] = params[offset + len(columns)]
     return values
 
 
@@ -867,7 +869,7 @@ def by_number_calls(contract) -> list:
 class TestDefaultPayItem:
     """Pilot sweep #2: a non-assessable flag without a pay item takes its thickness's, when the project has exactly one."""
 
-    @pytest.mark.parametrize("thickness,item_no", [("4in", "4.13 AAS"), ("7in", "4.13 BAS"), ("7in_as_4in", "4.13 AAS")])
+    @pytest.mark.parametrize("thickness,item_no", [("4in", "4.13 AAS"), ("7in", "4.13 BAS"), ("7in_as_4in", "4.13 BAS")])
     def test_a_new_non_assessable_flag_takes_its_thicknesss_item(self, admin_client, thickness, item_no):
         row = {**AAS_ROW, "pay_item_ref": item_no}
         with patch(PAGES, return_value=[PAGE_ROW]), patch(CONTRACT, return_value=[row]) as contract, \

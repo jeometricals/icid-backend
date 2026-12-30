@@ -38,8 +38,8 @@ class TestSolePayItem:
 
 
 class TestDefaults:
-    def test_each_thickness_takes_its_item_and_7in_as_4in_the_4in_one(self):
-        assert default_pay_items(HWS0023) == {"4in": AAS, "7in": BAS, "7in_as_4in": AAS}
+    def test_each_thickness_takes_its_item_and_7in_as_4in_the_7in_one(self):
+        assert default_pay_items(HWS0023) == {"4in": AAS, "7in": BAS, "7in_as_4in": BAS}
 
     def test_a_thickness_without_one_item_is_left_out(self):
         assert default_pay_items([item(AAS, "4.13 AAS"), item(OTHER, "4.13 AAS", "X")]) == {}

@@ -66,7 +66,7 @@ def put_sidewalk_strip(
     pir_page_id: UUID, body: SidewalkStripIn, page: dict = Depends(_strip_writer), user: UserOut = Depends(current_user)
 ) -> SidewalkStripResponse:
     """
-    Draw a page's sidewalk strip, the sidewalk in front of the lot (Slice Y1.5): a closed polygon whose first edge is the property line. The flags wholly outside it that are assessable and unclaimed are marked non-assessable (outside_property_line), each change written to flag_edits, in the same statement; claimed ones outside it are left as they are and listed. Each flag marked takes its measurement with it, into the one bundle open to it or out of a bundle it was in (Slice Y3b-1). points null clears the strip; flags it marked stay non-assessable. For an OE or RE on the page's project, or an admin; not a demo user. Nobody draws on a replaced page; only an admin on a page of a soft-deleted PIR or property.
+    Draw a page's sidewalk strip, the sidewalk in front of the lot (Slice Y1.5): a closed polygon whose first edge is the property line. The flags wholly outside it that are assessable and unclaimed are marked non-assessable (outside_property_line), each change written to flag_edits, in the same statement; claimed ones outside it are left as they are and listed, and one whose assessability is overridden is left as it is. Each flag marked takes its measurement with it, into the one bundle open to it or out of a bundle it was in (Slice Y3b-1). points null clears the strip; flags it marked stay non-assessable. For an OE or RE on the page's project, or an admin; not a demo user. Nobody draws on a replaced page; only an admin on a page of a soft-deleted PIR or property.
     Takes the page's id as a path parameter, the points in the body (null to clear), the page (loaded by _strip_writer) and the user.
     Returns a SidewalkStripResponse; raises 400 for points that aren't a simple polygon, a page without a scale, a deleted page, PIR or property, 403 for a demo user, a user who isn't on the project or holds neither role, 404 for an unknown page and 422 for a malformed body.
     """
@@ -97,7 +97,7 @@ def put_sidewalk_strip(
     flags = list_flags_for_page(pir_page_id)
     if flags is None:
         raise HTTPException(status_code=500, detail="Failed to read the page's flags")
-    outside = [flag for flag in outside_flags(points, flags, scale) if flag["surveyed_is_assessable"]]
+    outside = [flag for flag in outside_flags(points, flags, scale) if flag["surveyed_is_assessable"] and flag.get("is_assessable_override") is None]
     claimed = [flag for flag in outside if flag["claimed_by_idr_id"] is not None]
     to_flip = [flag["id"] for flag in outside if flag["claimed_by_idr_id"] is None]
 

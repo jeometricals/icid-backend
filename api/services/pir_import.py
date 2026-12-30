@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ValidationError
 
+from api.queries.flags import original_dimensions
 from api.queries.pir_import import import_pir_drawings
 from api.schemas.non_assessable_area import NonAssessableAreaCreate
 from api.schemas.pir_annotation import PirAnnotationIn
@@ -26,6 +27,7 @@ from api.schemas.match_line import MatchLineCreate
 from api.schemas.segment import SegmentCreate
 from api.services.area_containment import TOLERANCE_SF, area_outside_flag
 from api.services.flag_area import compute_area
+from api.services.flag_classification import added_state
 from api.services.flag_pay_items import takes_default_pay_item
 from api.services.pay_item_units import FLAG_UNITS
 
@@ -92,14 +94,15 @@ class _Importer:
                  page_scales: Optional[dict[int, Any]] = None,
                  live_labels: Optional[dict[str, set[int]]] = None,
                  live_flag_nos: Optional[dict[int, set[str]]] = None,
-                 default_pay_items: Optional[dict[str, UUID]] = None) -> None:
+                 default_pay_items: Optional[dict[str, UUID]] = None, role: Optional[str] = None) -> None:
         """
         Start with nothing prepared.
-        Takes the PIR's live pages' ids by page number, the ids of its project's pay items, those of them in a unit a flag can be measured in (all of them when None), the live pages' scales by page number (for checking each area lies within its flag), the pages each of its live match lines' labels is on, the PIR flag numbers its live flags have, by page number (Slice Y3a), and the pay item a non-assessable flag without one takes, by thickness (pilot sweep #2's default_pay_items).
+        Takes the PIR's live pages' ids by page number, the ids of its project's pay items, those of them in a unit a flag can be measured in (all of them when None), the live pages' scales by page number (for checking each area lies within its flag), the pages each of its live match lines' labels is on, the PIR flag numbers its live flags have, by page number (Slice Y3a), and the pay item a non-assessable flag without one takes, by thickness (pilot sweep #2's default_pay_items), and the importing user's role on the project, for flags added in the field.
         Returns nothing.
         """
         self.page_ids, self.pay_item_ids = page_ids, pay_item_ids
         self.default_pay_items = default_pay_items or {}
+        self.role = role
         self.live_labels = live_labels or {}
         self.live_flag_nos = live_flag_nos or {}
         # The match lines that passed their own checks, before the pages-per-label check: (page number, index, row)
@@ -189,6 +192,8 @@ class _Importer:
             kept[index] = flag_id
             values = flag.model_dump(exclude={"non_assessable_areas"})
             self.out.flags.append({"id": flag_id, "pir_page_id": page_id, **values,
+                                   "original_dimensions": original_dimensions(flag.shape, flag.dimensions),
+                                   **added_state(flag.added_in_field, self.role),
                                    "computed_quantity": compute_area(flag.shape, flag.dimensions)})
             scale = entry.scale_px_per_ft or self.page_scales.get(entry.page_number)
             self.areas(flag.non_assessable_areas, flag_id, entry.page_number, index, values, scale)
@@ -333,14 +338,15 @@ def prepare_import(body: SmartPirImport, page_ids: dict[int, UUID], pay_item_ids
                    page_scales: Optional[dict[int, Any]] = None,
                    live_labels: Optional[dict[str, set[int]]] = None,
                    live_flag_nos: Optional[dict[int, set[str]]] = None,
-                   default_pay_items: Optional[dict[str, UUID]] = None) -> PreparedImport:
+                   default_pay_items: Optional[dict[str, UUID]] = None,
+                   role: Optional[str] = None) -> PreparedImport:
     """
     Check a Smart PIR import item by item and turn what passes into the rows the import statement writes. The file's own annotations go to page 1, unless page 1's entry brings its own. A non-assessable flag the file gives no pay_item_id takes its thickness's default.
-    Takes the parsed file, the PIR's live pages' ids by page number, the ids of its project's pay items, those of them a flag can be measured in (all of them when None), the live pages' scales by page number, the pages each of the PIR's live match line labels is on, the PIR flag numbers its live flags have, by page number, and the default pay items by thickness (default_pay_items; none when None).
+    Takes the parsed file, the PIR's live pages' ids by page number, the ids of its project's pay items, those of them a flag can be measured in (all of them when None), the live pages' scales by page number, the pages each of the PIR's live match line labels is on, the PIR flag numbers its live flags have, by page number, the default pay items by thickness (default_pay_items; none when None) and the importing user's role on the project.
     Returns the PreparedImport: the rows, and every item dropped with why.
     """
     importer = _Importer(page_ids, pay_item_ids, flag_pay_item_ids, page_scales, live_labels, live_flag_nos,
-                         default_pay_items)
+                         default_pay_items, role)
     seen: set[int] = set()
     for entry in body.pages:
         importer.page(entry, seen)
@@ -362,15 +368,15 @@ def run_import(
     pir_id: UUID, created_by: UUID, body: SmartPirImport, page_ids: dict[int, UUID], pay_item_ids: set[UUID],
     flag_pay_item_ids: Optional[set[UUID]] = None, page_scales: Optional[dict[int, Any]] = None,
     live_labels: Optional[dict[str, set[int]]] = None, live_flag_nos: Optional[dict[int, set[str]]] = None,
-    default_pay_items: Optional[dict[str, UUID]] = None,
+    default_pay_items: Optional[dict[str, UUID]] = None, role: Optional[str] = None,
 ) -> Optional[PirImportResult]:
     """
     Import a Smart PIR file: check it, then write what passed in one statement. An item the statement couldn't write (its page replaced, its pay item deleted or its PIR flag number taken meanwhile) is counted as dropped.
-    Takes the PIR's id, the importing user's uuid, the parsed file, the PIR's live pages' ids by page number, the ids of its project's pay items, those of them a flag can be measured in (all of them when None), the live pages' scales by page number, the pages each of the PIR's live match line labels is on, the PIR flag numbers its live flags have, by page number, and the default pay items by thickness.
+    Takes the PIR's id, the importing user's uuid, the parsed file, the PIR's live pages' ids by page number, the ids of its project's pay items, those of them a flag can be measured in (all of them when None), the live pages' scales by page number, the pages each of the PIR's live match line labels is on, the PIR flag numbers its live flags have, by page number, the default pay items by thickness and the importing user's role on the project.
     Returns the PirImportResult, or None if the statement failed.
     """
     prepared = prepare_import(body, page_ids, pay_item_ids, flag_pay_item_ids, page_scales, live_labels,
-                              live_flag_nos, default_pay_items)
+                              live_flag_nos, default_pay_items, role)
     wanted = prepared.counts()
 
     if not (prepared.pages or prepared.flags or prepared.features or prepared.segments or prepared.annotations
