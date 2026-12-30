@@ -26,7 +26,7 @@ _CORNER_COLUMNS = (
                     'intersection_street_2', p.intersection_street_2, 'quadrant', p.quadrant::text,
                     'facing_street', p.facing_street::text, 'ramp_type', p.ramp_type::text,
                     'ramp_id_label', a.ramp_id_label, 'has_attributes', a.property_id IS NOT NULL
-                ) ORDER BY p.quadrant, p.ramp_type, p.created_at)
+                ) ORDER BY p.quadrant, p.ramp_type, p.created_at, p.id)
                 FROM icid.properties p
                 LEFT JOIN icid.ped_ramp_attributes a ON a.property_id = p.id
                 WHERE p.corner_id = c.corner_id AND p.deleted_at IS NULL
@@ -55,7 +55,7 @@ def list_corners(project_id: str, include_deleted: bool = False) -> Optional[lis
         + """
         FROM icid.ped_ramp_corners c
         WHERE c.project_id = %s AND (%s OR c.deleted_at IS NULL)
-        ORDER BY c.north_south_street, c.east_west_street, c.corner_number, c.created_at;"""
+        ORDER BY c.north_south_street, c.east_west_street, c.corner_number, c.created_at, c.corner_id;"""
     )
     return run_query(sql, (project_id, include_deleted))
 

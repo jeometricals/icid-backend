@@ -74,7 +74,7 @@ def list_photos(inspection_id: Optional[UUID] = None, tif_id: Optional[UUID] = N
     sql = "\n        SELECT" + _PHOTO_COLUMNS + f"""
         FROM icid.ped_ramp_photos f
         WHERE f.{column} = %s
-        ORDER BY (f.kind = 'layout'), f.photo_number, f.uploaded_at;"""
+        ORDER BY (f.kind = 'layout'), f.photo_number, f.uploaded_at, f.id;"""
     return run_query(sql, (inspection_id if inspection_id is not None else tif_id,))
 
 

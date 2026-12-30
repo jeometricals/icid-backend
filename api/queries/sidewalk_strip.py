@@ -71,7 +71,7 @@ def set_sidewalk_strip(pir_page_id: UUID, points: list[dict[str, float]], set_by
         )
         SELECT strip.*,
                COALESCE((SELECT jsonb_agg(jsonb_build_object('id', id, 'display_order', display_order)
-                                          ORDER BY display_order) FROM flipped), '[]'::jsonb) AS flipped
+                                          ORDER BY display_order, id) FROM flipped), '[]'::jsonb) AS flipped
         FROM strip
         CROSS JOIN (SELECT count(*) FROM edits) AS edits_written;
     """

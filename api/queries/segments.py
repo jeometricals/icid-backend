@@ -66,7 +66,7 @@ def list_segments_for_page(pir_page_id: UUID) -> Optional[list[dict[str, Any]]]:
     Takes the page's id.
     Returns the segment dicts in the order they were drawn, or None on failure.
     """
-    return run_query(_select("WHERE s.pir_page_id = %s AND s.deleted_at IS NULL\n        ORDER BY s.created_at;"),
+    return run_query(_select("WHERE s.pir_page_id = %s AND s.deleted_at IS NULL\n        ORDER BY s.created_at, s.segment_id;"),
                      (pir_page_id,))
 
 
@@ -78,7 +78,7 @@ def list_segments_for_pir(pir_id: UUID) -> Optional[list[dict[str, Any]]]:
     """
     return run_query(
         _select("WHERE pg.pir_id = %s AND s.deleted_at IS NULL AND pg.deleted_at IS NULL\n"
-                "        ORDER BY pg.page_number, s.created_at;"),
+                "        ORDER BY pg.page_number, s.created_at, s.segment_id;"),
         (pir_id,),
     )
 

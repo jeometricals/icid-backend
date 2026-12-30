@@ -119,7 +119,7 @@ def list_report_flags(property_id: UUID, idr_id: UUID) -> Optional[list[dict[str
         LEFT JOIN icid.pir_pages pg ON pg.pir_page_id = f.pir_page_id
         LEFT JOIN icid.assessment_clip_audits clip ON clip.flag_id = f.id AND clip.idr_id = f.claimed_by_idr_id{QUANTITY_LATERALS}
         WHERE pir.property_id = %s AND f.claimed_by_idr_id = %s
-        ORDER BY f.display_order, f.created_at;
+        ORDER BY f.display_order, f.created_at, f.id;
     """
     return run_query(sql, (property_id, idr_id))
 
@@ -137,14 +137,14 @@ def list_page_drawings(page_ids: list[UUID]) -> Optional[dict[str, Any]]:
                     'pir_page_id', ft.pir_page_id, 'feature_type', ft.feature_type, 'area_impact', ft.area_impact,
                     'sketch_x', ft.sketch_x,
                     'sketch_y', ft.sketch_y, 'rotation', ft.rotation, 'shape', ft.shape, 'dimensions', ft.dimensions,
-                    'label', ft.label) ORDER BY ft.created_at)
+                    'label', ft.label) ORDER BY ft.created_at, ft.feature_id)
                 FROM icid.features ft
                 WHERE ft.pir_page_id = ANY(%s::uuid[]) AND ft.deleted_at IS NULL
             ), '[]'::jsonb) AS features,
             COALESCE((
                 SELECT jsonb_agg(jsonb_build_object('pir_page_id', sg.pir_page_id, 'segment_type', sg.segment_type,
                                                     'points', sg.points)
-                                 ORDER BY sg.created_at)
+                                 ORDER BY sg.created_at, sg.segment_id)
                 FROM icid.segments sg
                 WHERE sg.pir_page_id = ANY(%s::uuid[]) AND sg.deleted_at IS NULL
             ), '[]'::jsonb) AS segments,
@@ -157,7 +157,7 @@ def list_page_drawings(page_ids: list[UUID]) -> Optional[dict[str, Any]]:
                 SELECT jsonb_agg(jsonb_build_object('pir_page_id', f.pir_page_id, 'shape', f.shape,
                                                     'dimensions', f.dimensions, 'sketch_x', f.sketch_x,
                                                     'sketch_y', f.sketch_y, 'rotation', f.rotation)
-                                 ORDER BY f.display_order, f.created_at)
+                                 ORDER BY f.display_order, f.created_at, f.id)
                 FROM icid.flags f
                 WHERE f.pir_page_id = ANY(%s::uuid[]) AND f.deleted_at IS NULL AND f.is_existing
             ), '[]'::jsonb) AS existing_flags;

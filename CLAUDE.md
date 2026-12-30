@@ -96,6 +96,9 @@ Any change must follow these.
     `row["employer"]`. Alias deliberately and the endpoint reads cleanly.
   - `run_query` returns `None` for statements with no result set, and for failures the
     endpoint surfaces as a 500. `None` and `[]` mean different things — don't conflate them.
+- **A list ordered by a timestamp ends on the row's id** (`ORDER BY f.display_order, f.created_at, f.id`): rows written in
+  one statement (an import) share the moment, and without a last key they can swap after any table rewrite
+  (`tests/test_list_order.py`).
 - **Sign-in.** Every `/v1` router except `auth` is created with `dependencies=[Depends(current_user)]`, so each of
   its routes returns 401 without a valid bearer token; a new router does the same, and `tests/v1/test_auth.py`
   fails for any `/v1` route left open. An endpoint that needs the user takes

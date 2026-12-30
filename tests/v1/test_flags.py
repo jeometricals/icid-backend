@@ -310,7 +310,7 @@ class TestListAndReadFlags:
         sql, params = run.call_args.args
         assert "(%s OR (f.deleted_at IS NULL AND pg.deleted_at IS NULL))" in sql
         assert "LEFT JOIN icid.pir_pages pg ON pg.pir_page_id = f.pir_page_id" in sql
-        assert "ORDER BY f.display_order, f.created_at;" in sql
+        assert "ORDER BY f.display_order, f.created_at, f.id;" in sql
         assert params == (PIR_ID, False)  # include_deleted from a member is ignored
 
     def test_an_admin_can_ask_for_the_deleted_ones_too(self, admin_client):

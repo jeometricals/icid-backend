@@ -64,7 +64,7 @@ _IN_SCOPE = f"({_LIVE} AND (rs.property_id IS NOT NULL OR a.action = 'include'))
 _CLAIMED = "ft.claimed_by_idr_id = i.idr_id"
 _ORDER = """
         ORDER BY COALESCE(p.address, p.intersection_street_1 || ' & ' || p.intersection_street_2), p.quadrant,
-                 pg.page_number, ft.created_at"""
+                 pg.page_number, ft.created_at, ft.feature_id"""
 # A DWU drawn now, for a statement elsewhere reading ft, pg, pir and p as this module does
 LIVE_FEATURE = f"({IS_DWU} AND {_LIVE})"
 # The DWUs of a project an open IDR has attributed to it and none has claimed, each once: in its scope and not excluded.

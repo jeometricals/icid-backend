@@ -49,7 +49,7 @@ def list_inspection_tifs(inspection_id: UUID) -> Optional[list[dict[str, Any]]]:
     Returns the TIF dicts, or None on failure.
     """
     sql = ("\n        SELECT" + _TIF_COLUMNS + "\n        FROM icid.ped_ramp_tifs t" + _FROM
-           + "\n        WHERE t.inspection_id = %s\n        ORDER BY t.created_at;")
+           + "\n        WHERE t.inspection_id = %s\n        ORDER BY t.created_at, t.id;")
     return run_query(sql, (inspection_id,))
 
 

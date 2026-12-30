@@ -89,7 +89,7 @@ def list_features_for_page(pir_page_id: UUID) -> Optional[list[dict[str, Any]]]:
     Takes the page's id.
     Returns the feature dicts in the order they were drawn, or None on failure.
     """
-    return run_query(_select("WHERE ft.pir_page_id = %s AND ft.deleted_at IS NULL\n        ORDER BY ft.created_at;"),
+    return run_query(_select("WHERE ft.pir_page_id = %s AND ft.deleted_at IS NULL\n        ORDER BY ft.created_at, ft.feature_id;"),
                      (pir_page_id,))
 
 
@@ -101,7 +101,7 @@ def list_features_for_pir(pir_id: UUID) -> Optional[list[dict[str, Any]]]:
     """
     return run_query(
         _select("WHERE pg.pir_id = %s AND ft.deleted_at IS NULL AND pg.deleted_at IS NULL\n"
-                "        ORDER BY pg.page_number, ft.created_at;"),
+                "        ORDER BY pg.page_number, ft.created_at, ft.feature_id;"),
         (pir_id,),
     )
 

@@ -72,7 +72,7 @@ def list_reports_for_idr(idr_id: UUID) -> Optional[list[dict[str, Any]]]:
         SELECT {IDR_REPORT_COLUMNS}
         FROM icid.idr_reports
         WHERE idr_id = %s
-        ORDER BY page_number NULLS LAST, created_at;
+        ORDER BY page_number NULLS LAST, created_at, report_id;
     """
     return run_query(sql, (idr_id,))
 
