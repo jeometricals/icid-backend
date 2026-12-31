@@ -7,6 +7,7 @@ left out and named in a text file. The reports themselves always go in.
 
 import io
 import logging
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Optional
 
@@ -26,10 +27,32 @@ JPEG_QUALITY = 80
 LONG_SIDE = 792.0
 # How many pages are fetched and converted at once
 WORKERS = 3
+# How long a page's second, last try waits after its first one failed
+RETRY_SECONDS = 0.5
 SCAN_PREFIX = "ORIGINAL_PIR_"
 MISSING_FILENAME = "SCANS_NOT_INCLUDED.txt"
 UNAVAILABLE = "the scan couldn't be read; try the download again"
 TOO_LARGE = "too large for this download; open the PIR in ICID to see it"
+
+
+def _fetch(image_path: str) -> bytes:
+    """
+    Fetch one page's scan, trying once more after RETRY_SECONDS when the first try fails in any way (both logged).
+    Takes its path in the pir-images bucket.
+    Returns the file's bytes; raises the second try's error when that fails too.
+    """
+    try:
+        return download_file(image_path, PIR_IMAGE_BUCKET_NAME)
+    except Exception as exc:  # noqa: BLE001 - a dropped connection, a timeout or Storage's own error alike
+        logger.warning("PIR scan %s: first fetch failed, trying once more: %s", image_path, exc)
+    time.sleep(RETRY_SECONDS)
+    try:
+        content = download_file(image_path, PIR_IMAGE_BUCKET_NAME)
+    except Exception as exc:
+        logger.warning("PIR scan %s: second fetch failed too: %s", image_path, exc)
+        raise
+    logger.warning("PIR scan %s: second fetch succeeded", image_path)
+    return content
 
 
 def _jpeg(image_path: str) -> Optional[bytes]:
@@ -39,7 +62,7 @@ def _jpeg(image_path: str) -> Optional[bytes]:
     Returns the JPEG's bytes, or None when it can't be fetched or read (logged).
     """
     try:
-        with Image.open(io.BytesIO(download_file(image_path, PIR_IMAGE_BUCKET_NAME))) as image:
+        with Image.open(io.BytesIO(_fetch(image_path))) as image:
             if image.mode in ("RGBA", "LA", "P"):
                 # A see-through scan prints on white
                 clear = image.convert("RGBA")
