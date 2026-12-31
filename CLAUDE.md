@@ -1804,7 +1804,8 @@ Any change must follow these.
       billed)`, in no total; left out rather than refuse a full panel. They aren't drawn on the sketch.
     - **Scans:** the IDR's ZIP (not the single PDF) holds `ORIGINAL_PIR_<address>.pdf` after each report, made from the
       live PIR's page PNGs as JPEGs, within 4 MB for the whole ZIP (`MAX_ZIP_BYTES`; Vercel's response limit is 4.5);
-      one that doesn't fit or can't be read is named in `SCANS_NOT_INCLUDED.txt`.
+      one that doesn't fit or can't be read is named in `SCANS_NOT_INCLUDED.txt`. A page whose fetch fails is fetched once
+      more after 0.5 s (`_fetch`), since the pages share one connection to Storage and can lose it together.
     - **Not on the report:** a bundle member's drift from its first size; it shows in the workspace only.
   - **Certification** (laid out as DOT's sheet, BLK_13140_LOT_49F, pilot sweep #2): a strip of two rows, the attestation
     on the left (DIFFERENCES FROM PRELIMINARY INSPECTION over the certification), the Inspected By block (`Inspected By:`,

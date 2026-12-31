@@ -836,13 +836,50 @@ def test_each_report_is_followed_by_its_original_pir_every_page_in_order():
     assert [tuple(round(side) for side in page.get_size()) for page in pdf] == [(792, 612), (612, 792)]
 
 
-def test_a_scan_with_a_page_that_cant_be_fetched_is_left_out_and_named():
+@pytest.fixture
+def retry_wait():
+    """No waiting before a scan's second fetch. Yields the mock standing for the wait."""
+    with patch.object(original_pir.time, "sleep") as sleep:
+        yield sleep
+
+
+def test_a_scan_fetched_at_the_first_try_isnt_fetched_again(retry_wait, caplog):
+    fetch = MagicMock(side_effect=_page)
+    assert FIRST_SCAN in _zip([_scan(PROPERTY_ID, 1), _scan(PROPERTY_ID, 2)], fetch).namelist()
+    assert fetch.call_count == 2 and "fetch" not in caplog.text
+    retry_wait.assert_not_called()
+
+
+def test_a_scan_whose_first_fetch_fails_is_fetched_again_and_goes_in(retry_wait, caplog):
+    dropped = set()
+
+    def flaky(path: str, bucket: str) -> bytes:
+        """Every page's first fetch is dropped, as when they share a connection."""
+        if path not in dropped:
+            dropped.add(path)
+            raise RuntimeError("Server disconnected")
+        return _page(path, bucket)
+    fetch = MagicMock(side_effect=flaky)
+    archive = _zip([_scan(PROPERTY_ID, 1), _scan(PROPERTY_ID, 2)], fetch)
+    assert archive.namelist()[:2] == [FIRST_REPORT, FIRST_SCAN] and original_pir.MISSING_FILENAME not in archive.namelist()
+    assert len(pdfium.PdfDocument(archive.read(FIRST_SCAN))) == 2 and fetch.call_count == 4
+    assert [call.args for call in retry_wait.call_args_list] == [(0.5,)] * 2
+    logged = [(r.levelname, r.getMessage()) for r in caplog.records if r.name == original_pir.__name__]
+    assert {level for level, _ in logged} == {"WARNING"}
+    assert sum("first fetch failed, trying once more: Server disconnected" in text for _, text in logged) == 2
+    assert sum("second fetch succeeded" in text for _, text in logged) == 2
+
+
+def test_a_scan_with_a_page_that_cant_be_fetched_is_left_out_and_named(retry_wait, caplog):
     def broken(path: str, bucket: str) -> bytes:
         """Page 2 is gone."""
         if path.endswith("page-2.png"):
             raise RuntimeError("not found")
         return _page(path, bucket)
-    archive = _zip([_scan(PROPERTY_ID, 1), _scan(PROPERTY_ID, 2), _scan(OTHER_PROPERTY_ID, 1)], broken)
+    fetch = MagicMock(side_effect=broken)
+    archive = _zip([_scan(PROPERTY_ID, 1), _scan(PROPERTY_ID, 2), _scan(OTHER_PROPERTY_ID, 1)], fetch)
+    # Tried twice, no more; the pages that came weren't
+    assert fetch.call_count == 4 and "second fetch failed too: not found" in caplog.text
     names = archive.namelist()
     assert FIRST_REPORT in names and FIRST_SCAN not in names and len(names) == 4
     assert names[-1] == original_pir.MISSING_FILENAME
