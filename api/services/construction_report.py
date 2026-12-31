@@ -27,6 +27,11 @@ each slab labelled once and dimensioned along a side where nothing else is (stra
 DW with its width; a depressed curb (a curb cut) is ticked at its ends and its length printed; the 4" and 7" tables
 stand side by side when both have flags (the sketch gives up the width); and the inspector's signature is fitted to its
 own Print Sign Date cell.
+
+Phase 2c: a flag's and a bundle's row starts with its classification's chip (a small square in the workspace's colour,
+named beside the panel's title); a flag its approval clipped is split at the strip, grey outside it; the strip is drawn
+heavier, its first edge the most; a page's live trees take a line of the calculations no total counts; and an IDR's ZIP
+carries each property's original PIR scan after its report (original_pir.py).
 """
 
 import io
@@ -51,6 +56,7 @@ from api.queries.construction_report import (
     list_idr_report_properties,
     list_page_drawings,
     list_report_flags,
+    list_report_scans,
 )
 from api.queries.match_lines import list_match_lines_for_pir
 from api.schemas.property import display_address_of
@@ -70,7 +76,8 @@ from api.services.construction_sketch import (
 from api.services.construction_slabs import edge_runs, group_bounds, slab_groups
 from api.services.export_common import signed_date
 from api.services.mappluto import source_display
-from api.services.property_line import effective_frontage
+from api.services.original_pir import scan_pdfs, with_scans
+from api.services.property_line import effective_frontage, flag_clip
 from api.services.signatures import fetch_signature_file
 
 logger = logging.getLogger(__name__)
@@ -91,8 +98,17 @@ CALC_TOO_LONG_MESSAGE = ("This property has too many pieces for one sheet's calc
                          "across PIR pages with a match line.")
 # A match line on a sheet: its dash, its weight, and its end circles' radius
 MATCH_LINE_DASH = (7, 4)
-# A page's sidewalk strip (Slice Y2): dashed red, labelled; its FRONTAGE dimension stands this far above the PLs' line
+# A page's sidewalk strip (Slice Y2): dashed red, its first edge (the property line) heavier (Phase 2c), labelled; its
+# FRONTAGE dimension stands this far above the PLs' line
 STRIP_DASH = (4, 2)
+STRIP_WIDTH, PROPERTY_LINE_WIDTH = 1.5, 2.0
+# A claimed flag its approval clipped is drawn split at the strip (Phase 2c) when what the strip cuts off now is within
+# this of what was billed (the strip may have been redrawn since), and at least this much is cut off
+SPLIT_TOLERANCE_SF = Decimal("0.5")
+MIN_SPLIT_SF = Decimal("0.5")
+# The classification chips of the calculations (Phase 2c), in the sketch workspace's colours: fill, edge, words
+CHIPS = {"constructed_4": ((0.145, 0.388, 0.922), (0.145, 0.388, 0.922), 'Constructed 4"'),
+         "constructed_7": ((0.933, 0.851, 0.690), (0.631, 0.384, 0.027), 'Constructed 7"')}
 STRIP_RGB = (0.8, 0.1, 0.1)
 STRIP_LABEL_TEXT = "Sidewalk strip"
 FRONTAGE_RISE = 20.0
@@ -195,7 +211,7 @@ def panel_columns(layout: Layout, extra_lines: list[tuple[Any, ...]]) -> list[li
 
 @dataclass
 class Sheet:
-    """One printed sheet: its PIR page's number, its items and their Fit, its calculations and how the band is shared, and the lines its last column adds (the whole property's totals, on the last of several sheets)."""
+    """One printed sheet: its PIR page's number, its items and their Fit, its calculations and how the band is shared, and the lines its last column adds (the whole property's totals, on the last of several sheets; the page's trees)."""
 
     page_number: int
     items: list[SketchItem]
@@ -290,6 +306,16 @@ def total_lines(measure: Measure) -> list[tuple[Any, ...]]:
     return lines
 
 
+def tree_lines(trees: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
+    """
+    The calculations' line for a page's trees (Phase 2c): how many and how much, for the record; no total counts them.
+    Takes the page's trees (list_page_drawings' trees for it: one row, or none).
+    Returns the line (calc_lines' note kind), or [] without trees.
+    """
+    return [("note", f"Trees: {row['flags']} flag{'' if row['flags'] == 1 else 's'}, "
+                     f"{calc_amount(Decimal(str(row['area_sf'])))} SF (not billed)", False) for row in trees]
+
+
 def _too_long(layout: Layout, extra_lines: list[tuple[Any, ...]]) -> bool:
     """
     Whether a sheet's calculations would print a line shorter than MIN_CALC_LINE.
@@ -327,19 +353,20 @@ def _render(property_id: UUID, idr_id: UUID) -> ReportFile:
         number = numbers.get(page_id)
         # The drawings come back as JSON, their page ids as text
         page_drawings = {kind: [row for row in drawings.get(kind, []) if str(row.get("pir_page_id")) == str(page_id)]
-                         for kind in ("features", "segments", "strips", "existing_flags")}
+                         for kind in ("features", "segments", "strips", "existing_flags", "trees")}
         page_lines = [{**line, "caption": match_line_caption(line["label"], number, label_pages, sheet_of_page)}
                       for line in lines if line["pir_page_id"] == page_id]
         per_page.append((number, page_flags,
-                         sketch_items(page_flags, page_drawings, page_lines, number if many else None)))
+                         sketch_items(page_flags, page_drawings, page_lines, number if many else None),
+                         tree_lines(page_drawings["trees"])))
 
-    labels = number_items(flags, [item for _, _, items in per_page for item in items])
+    labels = number_items(flags, [item for _, _, items, _ in per_page for item in items])
     rates = {"cost_per_sf_4in": header["cost_per_sf_4in"], "cost_per_sf_7in": header["cost_per_sf_7in"]}
     measure = compute_measure(flags, rates)
     numbers = bundle_numbers(flags, labels)
     min_width = _width_ft(header.get("tb_cc_curb_to_curb_ft"))
     sheets = []
-    for index, (number, page_flags, items) in enumerate(per_page):
+    for index, (number, page_flags, items, trees) in enumerate(per_page):
         groups = calc_groups(page_flags, compute_measure(page_flags, rates) if many else measure, labels, numbers)
         layout = report_layout(groups)
         extra = total_lines(measure) if many and index == len(per_page) - 1 else []
@@ -350,6 +377,12 @@ def _render(property_id: UUID, idr_id: UUID) -> ReportFile:
             raise SketchError(CALC_TOO_LONG_MESSAGE if not many else
                               f"PIR page {number} has too many pieces for one sheet's calculations panel; split its "
                               "flags across pages with a match line.")
+        if trees:
+            # For the record only: a panel with no room left for it goes without
+            roomy = next((shared for shared in (layout, report_layout(groups, split=True))
+                          if not _too_long(shared, extra + trees)), None)
+            if roomy:
+                layout, extra = roomy, extra + trees
         # The corner block's line at the top of the sketch (pilot sweep #2)
         pane = (layout.pane[0], layout.pane[1], layout.pane[2], layout.pane[3] - CORNER_RISE)
         if any(item.kind == "strip" for item in items):
@@ -378,26 +411,34 @@ def property_report(property_id: UUID, idr_id: Optional[UUID] = None) -> ReportF
 
 def idr_reports(idr: dict[str, Any]) -> ReportFile:
     """
-    Make an approved IDR's Construction Reports, one PDF per property it claimed flags on, in one ZIP (names made unique).
+    Make an approved IDR's Construction Reports, one PDF per property it claimed flags on, in one ZIP (names made unique), each followed by its original PIR scan (Phase 2c; original_pir.with_scans).
     Takes the IDR dict (idr_id, idr_number).
     Returns the ZIP; raises ReportNotFound when it claimed none, SketchError (naming the property) when one property's sketch can't go on one sheet, and ReportReadError.
     """
     properties = _read(list_idr_report_properties(idr["idr_id"]))
     if not properties:
         raise ReportNotFound("This IDR claimed no flags")
-    buffer, names = io.BytesIO(), set()
+    reports, names = [], set()
+    for prop in properties:
+        try:
+            report = _render(prop["id"], idr["idr_id"])
+        except SketchError as exc:
+            raise SketchError(f"{_address(prop)}: {exc}") from exc
+        name, count = report.filename, 2
+        while name in names:
+            name = report.filename.replace(".pdf", f"_{count}.pdf")
+            count += 1
+        names.add(name)
+        reports.append((str(prop["id"]), name, report.content))
+    pages = list_report_scans([prop["id"] for prop in properties])
+    if pages is None:
+        # The reports still go out: every property's scan is named as unavailable
+        logger.warning("PIR scans couldn't be looked up for the Construction Reports of IDR %s", idr["idr_id"])
+    scans = {str(prop["id"]): None for prop in properties} if pages is None else scan_pdfs(pages)
+    buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        for prop in properties:
-            try:
-                report = _render(prop["id"], idr["idr_id"])
-            except SketchError as exc:
-                raise SketchError(f"{_address(prop)}: {exc}") from exc
-            name, count = report.filename, 2
-            while name in names:
-                name = report.filename.replace(".pdf", f"_{count}.pdf")
-                count += 1
-            names.add(name)
-            archive.writestr(name, report.content)
+        for name, content in with_scans(reports, scans):
+            archive.writestr(name, content)
     return ReportFile(f"IDR_{file_stem(idr.get('idr_number') or str(idr['idr_id']))}_construction_reports.zip",
                       buffer.getvalue())
 
@@ -566,7 +607,8 @@ def calc_lines(groups: list[CalcGroup]) -> list[tuple[Any, ...]]:
         lines += [("row", row) for row in group.rows]
         for bundle in group.bundles:
             lines += [("note", f"Measurement M{bundle.number} (Flags {bundle.flags})", True),
-                      ("row", CalcRow(f"M{bundle.number}", f"Flags {bundle.flags}", "", bundle.own_area))]
+                      ("row", CalcRow(f"M{bundle.number}", f"Flags {bundle.flags}", "", bundle.own_area,
+                                      classification=bundle.classification))]
             lines += [("note", text, False) for text in bundle.lines]
         lines.append(("total", group.total))
         has_non = bool(group.non_assessable_rows) or group.adjustment != 0
@@ -887,6 +929,19 @@ def _grey(c: Canvas, min_x: float, min_y: float, max_x: float, max_y: float) -> 
     c.rect(min_x, min_y, max_x - min_x, max_y - min_y, stroke=0, fill=1)
 
 
+def _outside_hatch(c: Canvas, min_x: float, min_y: float, max_x: float, max_y: float) -> None:
+    """
+    The part of a clipped flag outside the sidewalk strip (Phase 2c): light grey under a grey cross-hatch.
+    Takes the canvas and the box to cover.
+    Returns nothing.
+    """
+    _grey(c, min_x, min_y, max_x, max_y)
+    c.setStrokeColorRGB(0.45, 0.45, 0.45)
+    c.setLineWidth(0.3)
+    _lines_45(c, min_x, min_y, max_x, max_y, 4.0)
+    _lines_45(c, min_x, min_y, max_x, max_y, 4.0, rising=False)
+
+
 # Each material's fill
 _FILLS = {"4in": _stipple, "7in": _diagonal, "non_assessable": _cross_hatch, "driveway": _driveway,
           "corner_quadrant": _no_fill, "existing": _grey}
@@ -976,16 +1031,47 @@ def draw_north(c: Canvas, x: float, y: float, degrees: float, size: float = 14.0
     c.restoreState()
 
 
-def _draw_piece(c: Canvas, item: SketchItem, points: list[tuple[float, float]], outline: bool = True) -> None:
+def split_flags(items: list[SketchItem]) -> set[str]:
     """
-    Draw a flag, a non-assessable area or an existing flag: white, filled by its material (_FILLS), outlined (an area or an existing flag more finely; a flag of a slab is outlined by its slab instead), and a flag surveyed non-assessable crossed through, as the KEY's Non-Assessable Flag, but a corner quadrant (pilot sweep #3: the KEY has its own entry).
-    Takes the canvas, the item, its points on the sheet and whether to outline it.
+    The flags drawn split at their page's sidewalk strip (Phase 2c): those the IDR's approval clipped, by MIN_SPLIT_SF or more, when the strip as it is now still cuts off what was billed (within SPLIT_TOLERANCE_SF; otherwise the flag is drawn whole and logged, until an admin re-clips the property).
+    Takes the sheet's items (the strip's source holding its points as stored).
+    Returns their ids, as text.
+    """
+    strip = next((item.source["points"] for item in items if item.kind == "strip"), None)
+    split = set()
+    for item in items:
+        billed = Decimal(str(item.source.get("clipped_sf") or 0)) if item.kind == "flag" else Decimal(0)
+        if billed <= 0:
+            continue
+        now = flag_clip({**item.source, "sidewalk_strip_points": strip})
+        if now is None or abs(now["clipped_sf"] - billed) > SPLIT_TOLERANCE_SF:
+            logger.warning("Flag %s drawn whole: its sidewalk strip cuts off %s SF, its IDR billed %s; re-clip the property",
+                           item.source["id"], now["clipped_sf"] if now else 0, billed)
+        elif billed >= MIN_SPLIT_SF:
+            split.add(str(item.source["id"]))
+    return split
+
+
+def _draw_piece(c: Canvas, item: SketchItem, points: list[tuple[float, float]], outline: bool = True,
+                strip: Optional[list[tuple[float, float]]] = None) -> None:
+    """
+    Draw a flag, a non-assessable area or an existing flag: white, filled by its material (_FILLS), outlined (an area or an existing flag more finely; a flag of a slab is outlined by its slab instead), and a flag surveyed non-assessable crossed through, as the KEY's Non-Assessable Flag, but a corner quadrant (pilot sweep #3: the KEY has its own entry). One split at the sidewalk strip (Phase 2c) keeps its material inside the strip only, grey outside.
+    Takes the canvas, the item, its points on the sheet, whether to outline it and, for a split one, the strip's points on the sheet.
     Returns nothing.
     """
     path = _path(c, points)
     c.setFillColorRGB(1, 1, 1)
     c.drawPath(path, stroke=0, fill=1)
-    _fill_pattern(c, path, points, _FILLS[material(item)])
+    if strip:
+        _fill_pattern(c, path, points, _outside_hatch)
+        c.saveState()
+        c.clipPath(_path(c, strip), stroke=0, fill=0)
+        c.setFillColorRGB(1, 1, 1)
+        c.drawPath(_path(c, points), stroke=0, fill=1)
+        _fill_pattern(c, _path(c, points), points, _FILLS[material(item)])
+        c.restoreState()
+    else:
+        _fill_pattern(c, path, points, _FILLS[material(item)])
     c.setStrokeColorRGB(0, 0, 0)
     if outline:
         c.setLineWidth(0.8 if item.kind == "flag" else 0.5)
@@ -1134,17 +1220,18 @@ def _draw_labels(c: Canvas, pieces: list[tuple[SketchItem, list[tuple[float, flo
         _mark(c, x, y, text, filled)
 
 
-def _draw_slab(c: Canvas, group: list[SketchItem], fit: Fit) -> None:
+def _draw_slab(c: Canvas, group: list[SketchItem], fit: Fit, split: frozenset[str] | set[str] = frozenset(),
+               strip: Optional[list[tuple[float, float]]] = None) -> None:
     """
     Draw a slab: its flags filled, then where they meet in thin light grey and its border at a flag's weight. A slab of one flag is that flag, outlined.
-    Takes the canvas, the slab's flags and the sketch's Fit.
+    Takes the canvas, the slab's flags, the sketch's Fit, and the flags drawn split (split_flags) with the strip's points on the sheet.
     Returns nothing.
     """
-    if len(group) == 1:
-        _draw_piece(c, group[0], [fit.place(point) for point in group[0].points])
-        return
     for item in group:
-        _draw_piece(c, item, [fit.place(point) for point in item.points], outline=False)
+        _draw_piece(c, item, [fit.place(point) for point in item.points], outline=len(group) == 1,
+                    strip=strip if str(item.source["id"]) in split else None)
+    if len(group) == 1:
+        return
     runs = edge_runs(group)
     c.setStrokeColorRGB(0.6, 0.6, 0.6)
     c.setLineWidth(0.3)
@@ -1293,7 +1380,7 @@ def strip_frontage(items: list[SketchItem], fit: Fit) -> Optional[tuple[Decimal,
 
 def _strip(c: Canvas, item: SketchItem, fit: Fit) -> None:
     """
-    Draw a page's sidewalk strip (Slice Y2): its outline dashed in red, closed, and "Sidewalk strip" in small red italics at the middle of its first edge, the property line.
+    Draw a page's sidewalk strip (Slice Y2): its outline dashed in red, closed, its first edge, the property line, heavier (Phase 2c), and "Sidewalk strip" in small red italics at the middle of its first edge, the property line.
     Takes the canvas, the strip's item and the sketch's Fit.
     Returns nothing.
     """
@@ -1301,9 +1388,11 @@ def _strip(c: Canvas, item: SketchItem, fit: Fit) -> None:
     c.saveState()
     c.setStrokeColorRGB(*STRIP_RGB)
     c.setFillColorRGB(*STRIP_RGB)
-    c.setLineWidth(0.8)
     c.setDash(*STRIP_DASH)
-    c.drawPath(_path(c, points), stroke=1, fill=0)
+    c.setLineWidth(STRIP_WIDTH)
+    c.drawPath(_path(c, points[1:] + points[:1], close=False), stroke=1, fill=0)
+    c.setLineWidth(PROPERTY_LINE_WIDTH)
+    c.line(*points[0], *points[1])
     c.setDash()
     (x1, y1), (x2, y2) = points[0], points[1]
     _text(c, (x1 + x2) / 2, (y1 + y2) / 2 + 2, STRIP_LABEL_TEXT, 6, ITALIC, align="centre")
@@ -1553,8 +1642,10 @@ def _sketch(c: Canvas, header: dict[str, Any], items: list[SketchItem], fit: Fit
     existing = [item for item in items if item.kind == "existing"]
     for item in existing:
         _draw_item(c, item, fit)
+    strip = next(([fit.place(point) for point in item.points] for item in items if item.kind == "strip"), None)
+    split = split_flags(items)
     for group in slabs:
-        _draw_slab(c, group, fit)
+        _draw_slab(c, group, fit, split, strip)
     for kind in ("area", "feature"):
         for item in items:
             if item.kind == kind:
@@ -1597,6 +1688,36 @@ def _calc_cells(x: float, w: float) -> list[tuple[float, float]]:
     return cells
 
 
+def _chip(c: Canvas, classification: str, x: float, y: float, side: float) -> None:
+    """
+    Draw a classification's chip (Phase 2c): a small square in the sketch workspace's colour for it.
+    Takes the canvas, the classification (a key of CHIPS), the square's bottom-left corner and its side.
+    Returns nothing.
+    """
+    fill, edge, _ = CHIPS[classification]
+    c.saveState()
+    c.setFillColorRGB(*fill)
+    c.setStrokeColorRGB(*edge)
+    c.setLineWidth(0.4)
+    c.rect(x, y, side, side, stroke=1, fill=1)
+    c.restoreState()
+
+
+def _chip_legend(c: Canvas, layout: Layout, x: float, y: float, w: float) -> None:
+    """
+    Name the chips the panel shows (Phase 2c), on its title's line: the 4"'s at the left end, the 7"'s at the right.
+    Takes the canvas, the Layout (its columns' groups), the panel's left edge, the title's baseline and the panel's width.
+    Returns nothing.
+    """
+    groups = [group for column in layout.columns for group in column]
+    shown = {row.classification for group in groups for row in (*group.rows, *group.bundles)}
+    for classification, (_, _, words) in CHIPS.items():
+        if classification in shown:
+            left = x if classification == "constructed_4" else x + w - stringWidth(words, FONT, 6) - 7
+            _chip(c, classification, left, y, 5)
+            _text(c, left + 7, y + 0.3, words, 6)
+
+
 def _calc_line(c: Canvas, line: tuple[Any, ...], x: float, y: float, w: float, h: float) -> None:
     """
     Draw one line of the calculations panel, ruled as a table: a grey title bar, the column heads, a piece (label, Length x Width, Sub-Total), a line of a bundle's derivation (Slice Y3b-2: its text across the line, bold for its heading), a total, an adjustment, or the assessable subtraction.
@@ -1617,9 +1738,9 @@ def _calc_line(c: Canvas, line: tuple[Any, ...], x: float, y: float, w: float, h
         return
     c.rect(x, y, w, h, stroke=1, fill=0)
 
-    def cell(index: int, text: str, font: str = FONT, align: str = "centre", span: int = 1) -> None:
-        left = cells[index][0]
-        width = sum(cells[i][1] for i in range(index, index + span))
+    def cell(index: int, text: str, font: str = FONT, align: str = "centre", span: int = 1, inset: float = 0) -> None:
+        left = cells[index][0] + inset
+        width = sum(cells[i][1] for i in range(index, index + span)) - inset
         anchor = {"centre": left + width / 2, "right": left + width - 2, "left": left + 2}[align]
         _text(c, anchor, base, text, size, font, width - 3, align)
 
@@ -1633,13 +1754,19 @@ def _calc_line(c: Canvas, line: tuple[Any, ...], x: float, y: float, w: float, h
             cell(index, text, BOLD)
     elif kind == "row":
         row: CalcRow = line[1]
+        inset = 0.0
+        if row.classification:
+            # Its classification's chip (Phase 2c): half the row high, before its label
+            side = h / 2
+            _chip(c, row.classification, x + 1.5, y + (h - side) / 2, side)
+            inset = side + 1.5
         if row.terms:
             rules(1, 4)
-            cell(0, row.label)
+            cell(0, row.label, inset=inset)
             cell(1, row.terms, span=3)
         else:
             rules(1, 2, 3, 4)
-            cell(0, row.label)
+            cell(0, row.label, inset=inset)
             cell(1, row.length)
             if row.length and row.width:
                 cell(2, "x")
@@ -1665,7 +1792,7 @@ def _calc_line(c: Canvas, line: tuple[Any, ...], x: float, y: float, w: float, h
 
 def _calculations(c: Canvas, layout: Layout, extra_lines: Optional[list[tuple[Any, ...]]] = None) -> None:
     """
-    Draw the calculations panel: its title, then its columns of tables (the 4" and the 7" side by side when both have flags, or one column's tables running on into a second, panel_columns), each line by line, every line as tall as the longest column allows (at most 10 points, at least MIN_CALC_LINE, which _render checks); the last column ends with the extra lines (the whole property's totals on the last of several sheets).
+    Draw the calculations panel: its title, its chips' legend beside it (Phase 2c), then its columns of tables (the 4" and the 7" side by side when both have flags, or one column's tables running on into a second, panel_columns), each line by line, every line as tall as the longest column allows (at most 10 points, at least MIN_CALC_LINE, which _render checks); the last column ends with the extra lines (the whole property's totals on the last of several sheets).
     Takes the canvas, the Layout (calc_pane, columns) and the extra lines (none when None).
     Returns nothing.
     """
@@ -1676,6 +1803,7 @@ def _calculations(c: Canvas, layout: Layout, extra_lines: Optional[list[tuple[An
     if not longest:
         return
     line_h = min(10.0, (h - CALC_TITLE_HEIGHT) / longest)
+    _chip_legend(c, layout, x, y + h - 11, w)
     top = y + h - CALC_TITLE_HEIGHT
     gap = 4.0
     width = (w - gap * (len(columns) - 1)) / len(columns)

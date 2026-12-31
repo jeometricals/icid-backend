@@ -103,7 +103,7 @@ def compute_measure(flags: list[dict[str, Any]], rates: dict[str, Optional[Decim
 
 @dataclass
 class CalcRow:
-    """One line of a calculations table: the piece's label (1, A1), its Length and Width as printed ('' when its shape has none), its Sub-Total, and a corner quadrant's working (terms), printed in place of Length and Width."""
+    """One line of a calculations table: the piece's label (1, A1), its Length and Width as printed ('' when its shape has none), its Sub-Total, a corner quadrant's working (terms), printed in place of Length and Width, and the classification its chip shows (Phase 2c; None: no chip)."""
 
     label: str
     length: str
@@ -111,16 +111,18 @@ class CalcRow:
     sub_total: Decimal
     # A corner quadrant's working, printed across Length to Width in place of them (Slice Y5)
     terms: str = ""
+    classification: Optional[str] = None
 
 
 @dataclass
 class BundleCalc:
-    """A bundle as the calculations show it (Slice Y3b-2): its number, its flags here as a range, their own areas (its row of the table) and its derivation, line by line."""
+    """A bundle as the calculations show it (Slice Y3b-2): its number, its flags here as a range, their own areas (its row of the table), its derivation, line by line, and the classification its row's chip shows (Phase 2c)."""
 
     number: int
     flags: str
     own_area: Decimal
     lines: list[str]
+    classification: Optional[str] = None
 
 
 @dataclass
@@ -258,6 +260,17 @@ def outline_lines(bundle: dict[str, Any]) -> list[str]:
     return lines
 
 
+def chip_classification(flag: dict[str, Any]) -> Optional[str]:
+    """
+    The classification a flag's row shows as a chip (Phase 2c): constructed 4", or 7" for one built 7" and assessed as 4" too. A corner quadrant, whose thickness is never shown, has none; an existing flag or a tree is never in the calculations.
+    Takes the flag (a list_report_flags row).
+    Returns 'constructed_4', 'constructed_7' or None.
+    """
+    if flag["shape"] == "corner_quadrant":
+        return None
+    return "constructed_4" if flag["surveyed_thickness"] == "4in" else "constructed_7"
+
+
 def bundle_calc(number: int, members: list[dict[str, Any]], labels: dict[str, str]) -> BundleCalc:
     """
     A bundle as the calculations show it (Slice Y3b-2): its outline (outline_lines), each deduction with the flag it came from (when that flag is in the report), the net (the outer
@@ -281,7 +294,7 @@ def bundle_calc(number: int, members: list[dict[str, Any]], labels: dict[str, st
         taken = sum((Decimal(str(flag["quantity"])) for flag in members), ZERO)
         lines.append(f"This IDR: Flags {ranges} = {_sf(taken)} SF")
     own = sum((Decimal(str(flag["computed_quantity"])) for flag in members), ZERO)
-    return BundleCalc(number, ranges, own, lines)
+    return BundleCalc(number, ranges, own, lines, chip_classification(members[0]))
 
 
 def calc_groups(flags: list[dict[str, Any]], measure: Measure, labels: dict[str, str],
@@ -308,7 +321,7 @@ def calc_groups(flags: list[dict[str, Any]], measure: Measure, labels: dict[str,
             length, width = shape_terms(flag["shape"], flag["dimensions"])
             terms = flag_terms(flag["shape"], flag["dimensions"])
             rows.append(CalcRow(labels.get(f"flag:{flag['id']}", ""), length, width,
-                                Decimal(flag["computed_quantity"]), terms))
+                                Decimal(flag["computed_quantity"]), terms, chip_classification(flag)))
             if not flag["surveyed_is_assessable"]:
                 pieces.append(CalcRow(labels.get(f"a:flag:{flag['id']}", ""), length, width,
                                       Decimal(flag["computed_quantity"]), terms))

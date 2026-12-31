@@ -9,8 +9,8 @@ import pypdfium2 as pdfium
 import pytest
 from PIL import Image
 
-from api.queries.construction_report import list_page_drawings
-from api.services import construction_report, signatures
+from api.queries.construction_report import list_page_drawings, list_report_scans
+from api.services import construction_report, original_pir, signatures
 from tests.conftest import ADMIN_USER_ROW, DEMO_USER_ROW, signed_in
 
 # ---------------------------------------------------------------------------
@@ -77,10 +77,10 @@ IDR_ROW = {"idr_id": IDR_ID, "idr_number": "001", "project_id": "SE384", "status
            "reporter_uuid": INSPECTOR_ROW["uuid"]}
 
 
-def report_query(found=({"idr_id": IDR_ID},), header=HEADER, flags=FLAGS, drawings=DRAWINGS, properties=None):
+def report_query(found=({"idr_id": IDR_ID},), header=HEADER, flags=FLAGS, drawings=DRAWINGS, properties=None, scans=()):
     """
     Answer the report statements by their shape.
-    Takes what each returns: find_report_idr, get_report_header, list_report_flags, list_page_drawings (a feature or segment without a pir_page_id is on PAGE_ID) and list_idr_report_properties.
+    Takes what each returns: find_report_idr, get_report_header, list_report_flags, list_page_drawings (a feature or segment without a pir_page_id is on PAGE_ID), list_idr_report_properties and list_report_scans.
     Returns the side effect for the patched run_query.
     """
     def answer(sql: str, params=None):
@@ -95,6 +95,8 @@ def report_query(found=({"idr_id": IDR_ID},), header=HEADER, flags=FLAGS, drawin
             return [{kind: [{"pir_page_id": str(PAGE_ID), **row} for row in rows] for kind, rows in drawings.items()}]
         if "WHERE p.id IN" in sql:
             return properties or []
+        if "pg.image_path" in sql:
+            return list(scans)
         raise AssertionError(f"unexpected statement: {sql[:80]}")
     return answer
 
@@ -625,11 +627,13 @@ def test_a_sheet_without_them_keeps_its_key(admin_client, storage):
     assert text.count("Existing") == text.count("Existing Ped Ramp")  # the form's own box
 
 
-def test_the_drawings_read_takes_the_pages_existing_flags():
+def test_the_drawings_read_takes_the_pages_existing_flags_and_trees():
     with patch(REPORT, return_value=[{"features": [], "segments": [], "strips": [], "existing_flags": []}]) as run:
         list_page_drawings([PAGE_ID])
     sql, params = run.call_args.args
-    assert "AND f.is_existing" in sql and "AS existing_flags" in sql and len(params) == 4
+    assert "AND f.is_existing" in sql and "AS existing_flags" in sql and len(params) == 5
+    # Trees are counted live, page by page, never through a claim (a tree can't have one)
+    assert "f.classification = 'tree'" in sql and "AS trees" in sql and "claimed_by_idr_id" not in sql
 
 
 def test_without_a_strip_no_frontage_prints(admin_client, storage):
@@ -674,3 +678,199 @@ def test_a_bundle_prints_its_derivation_on_the_panel(admin_client, storage):
     assert "This IDR: Flags 1-2 = 48.00 SF" in text
     # Box 2's 4": 50 in all, 48 assessed; the 2 the bundle takes off is the adjustment
     assert "50.00 - 2.00 48.00" in text and "Adjustment to box 2 +2.00" in text
+
+
+# ---------------------------------------------------------------------------
+# Phase 2c: chips, the split fill, the strip's weights, the tree line
+# ---------------------------------------------------------------------------
+
+def _download(**answers) -> bytes:
+    """
+    Print the property's report.
+    Takes what report_query should answer.
+    Returns the PDF's bytes.
+    """
+    with patch(PROPS, return_value=[PROPERTY_ROW]), patch(REPORT, side_effect=report_query(**answers)), \
+            signed_in(ADMIN_USER_ROW) as client:
+        response = client.get(URL)
+    assert response.status_code == 200, response.text
+    return response.content
+
+
+def _clipped(clipped: str, **fields) -> dict:
+    """
+    A flag its approval clipped: 5 x 5 ft at 24 px/ft about (200, 200), the strip of `EDGE` cutting off its top half.
+    Takes the billed clip and any other fields.
+    Returns the row.
+    """
+    return {**flag_row(2, "4in", "25", "25"), "clipped_sf": Decimal(clipped), **fields}
+
+
+# A strip whose top edge runs through the middle of a flag at y = 200: half of the flag, 12.5 SF, is outside
+EDGE = [{"x": 100, "y": 200}, {"x": 820, "y": 200}, {"x": 820, "y": 380}, {"x": 100, "y": 380}]
+
+
+def test_each_flag_and_bundle_row_has_its_chip_and_the_panel_names_them(storage):
+    quadrant = {**flag_row(6, "4in", "129.87", "129.87", assessable=False, x=30), "shape": "corner_quadrant",
+                "dimensions": {"H": 5.66, "C": 18, "R1": 12.58, "R2": 12, "A": 4.83, "B": 3.83}}
+    with patch.object(construction_report, "_chip", wraps=construction_report._chip) as chip:
+        text = pdf_text(_download(flags=[*FLAGS, quadrant]))
+    drawn = [call.args[1] for call in chip.call_args_list]
+    # The legend's two, then a chip a flag: two 4", three 7"; none for A1, nor for the corner quadrant's two rows
+    assert drawn[:2] == ["constructed_4", "constructed_7"]
+    assert (drawn[2:].count("constructed_4"), drawn[2:].count("constructed_7")) == (2, 3)
+    assert 'Constructed 4"' in text and 'Constructed 7"' in text
+
+
+def test_a_chip_is_half_its_row_high_and_a_sheet_names_only_the_chips_it_has(storage):
+    flags = [flag_row(1, "4in", "25", "25"), flag_row(2, "4in", "25", "25", x=6)]
+    with patch.object(construction_report, "_chip", wraps=construction_report._chip) as chip, \
+            patch.object(construction_report, "_calc_line", wraps=construction_report._calc_line) as line:
+        text = pdf_text(_download(flags=flags))
+    row_height = line.call_args_list[0].args[5]
+    assert [call.args[4] for call in chip.call_args_list[1:]] == [row_height / 2] * 2
+    assert 'Constructed 7"' not in text
+
+
+def test_a_clipped_flag_is_grey_outside_the_strip_and_keeps_its_material_inside(storage):
+    outside, inside = MagicMock(), MagicMock()
+    with patch.object(construction_report, "_outside_hatch", outside), \
+            patch.dict(construction_report._FILLS, {"4in": inside}):
+        _download(flags=[_clipped("12.50")], drawings={**DRAWINGS, "strips": [{"points": EDGE}]})
+    assert (outside.call_count, inside.call_count) == (1, 1)
+
+
+@pytest.mark.parametrize("clipped, strips, logged", [
+    ("0", [{"points": EDGE}], False),        # never clipped: approved before the strip was drawn
+    ("0.40", [{"points": [{**p, "y": p["y"] - 58.08 if p["y"] == 200 else 380} for p in EDGE]}], False),  # too little
+    ("12.50", [], True),                     # the strip was cleared since
+    ("5.00", [{"points": EDGE}], True),      # redrawn since: it cuts off 12.50 now
+], ids=["no clip", "under half a foot", "strip cleared", "strip redrawn"])
+def test_any_other_flag_is_drawn_whole(storage, caplog, clipped, strips, logged):
+    with patch.object(construction_report, "_outside_hatch") as outside:
+        _download(flags=[_clipped(clipped)], drawings={**DRAWINGS, "strips": strips})
+    outside.assert_not_called()
+    assert ("re-clip the property" in caplog.text) is logged
+
+
+def test_a_split_follows_an_overridden_quantity(storage):
+    """The clip is of the flag's quantity, not its area: half of an override of 40 is 20."""
+    with patch.object(construction_report, "_outside_hatch") as outside:
+        _download(flags=[_clipped("20.00", quantity=Decimal("40"))], drawings={**DRAWINGS, "strips": [{"points": EDGE}]})
+    outside.assert_called_once()
+
+
+def test_the_strips_first_edge_is_heavier():
+    canvas = MagicMock()
+    fit = MagicMock(place=lambda point: point)
+    strip = construction_report.SketchItem("strip", [(0, 0), (30, 0), (30, 10), (0, 10)], {})
+    construction_report._strip(canvas, strip, fit)
+    assert [call.args for call in canvas.setLineWidth.call_args_list] == [(1.5,), (2.0,)]
+    canvas.line.assert_called_once_with(0, 0, 30, 0)
+
+
+def _trees(flags: int, area: float) -> dict:
+    """Drawings with that many trees on the page."""
+    return {**DRAWINGS, "trees": [{"flags": flags, "area_sf": area}]}
+
+
+@pytest.mark.parametrize("flags, area, line", [(2, 50, "Trees: 2 flags, 50.00 SF (not billed)"),
+                                               (1, 25.5, "Trees: 1 flag, 25.50 SF (not billed)")])
+def test_a_pages_trees_take_a_line_and_no_total_moves(storage, flags, area, line):
+    with_trees, without = pdf_text(_download(drawings=_trees(flags, area))), pdf_text(_download())
+    assert line in with_trees and "Trees:" not in without
+    assert with_trees.replace(line, "").split() == without.split()
+
+
+def test_a_panel_without_room_for_the_tree_line_goes_without(storage):
+    """A 4" and a 7" table can't run on into another column: with the 4"'s full, its trees must not refuse the sheet."""
+    capacity = int((construction_report.BAND[3] - 8 - construction_report.CALC_TITLE_HEIGHT) // construction_report.MIN_CALC_LINE)
+    # Title, heads, total, title, total: five lines besides the flags
+    def sevens(n: int) -> list[dict]:
+        return [flag_row(1, "4in", "25", "25")] + [
+            {**flag_row(2, "7in", "25", "25", x=6), "id": UUID(int=k + 1)} for k in range(n)]
+    assert "Trees:" in pdf_text(_download(flags=sevens(capacity - 6), drawings=_trees(2, 50)))
+    assert "Trees:" not in pdf_text(_download(flags=sevens(capacity - 5), drawings=_trees(2, 50)))
+
+
+# ---------------------------------------------------------------------------
+# Phase 2c: the original PIR scans in the ZIP
+# ---------------------------------------------------------------------------
+
+FIRST_REPORT = "138-22_227_STREET_construction_report.pdf"
+FIRST_SCAN = "ORIGINAL_PIR_138-22_227_STREET.pdf"
+
+
+def _zip(scans: list[dict], download, properties=None) -> zipfile.ZipFile:
+    """
+    Download the IDR's ZIP.
+    Takes the scanned pages, what fetching one returns (or raises), and the properties (TWO_PROPERTIES by default).
+    Returns the archive.
+    """
+    with patch(IDRS, return_value=[IDR_ROW]), patch.object(original_pir, "download_file", side_effect=download), \
+            patch(REPORT, side_effect=report_query(properties=properties or TWO_PROPERTIES, scans=scans)), \
+            patch.object(signatures, "download_file", return_value=png()), signed_in(ADMIN_USER_ROW) as client:
+        response = client.get(ZIP_URL)
+    assert response.status_code == 200, response.text
+    return zipfile.ZipFile(io.BytesIO(response.content))
+
+
+def _scan(property_id: UUID, page: int) -> dict:
+    """A scanned page as list_report_scans returns it."""
+    return {"property_id": property_id, "page_number": page, "image_path": f"pirs/{property_id}/page-{page}.png"}
+
+
+def _page(path: str, bucket: str) -> bytes:
+    """A scan's PNG: page 1 lies on its side, page 2 stands."""
+    buffer = io.BytesIO()
+    Image.new("RGBA", (330, 255) if path.endswith("page-1.png") else (255, 330), (200, 0, 0, 255)).save(buffer, "PNG")
+    return buffer.getvalue()
+
+
+def test_each_report_is_followed_by_its_original_pir_every_page_in_order():
+    archive = _zip([_scan(PROPERTY_ID, 1), _scan(PROPERTY_ID, 2)], _page)
+    names = archive.namelist()
+    # The second property has no scan: nothing is added for it, and no text file
+    assert names[:2] == [FIRST_REPORT, FIRST_SCAN] and len(names) == 3
+    pdf = pdfium.PdfDocument(archive.read(FIRST_SCAN))
+    assert [tuple(round(side) for side in page.get_size()) for page in pdf] == [(792, 612), (612, 792)]
+
+
+def test_a_scan_with_a_page_that_cant_be_fetched_is_left_out_and_named():
+    def broken(path: str, bucket: str) -> bytes:
+        """Page 2 is gone."""
+        if path.endswith("page-2.png"):
+            raise RuntimeError("not found")
+        return _page(path, bucket)
+    archive = _zip([_scan(PROPERTY_ID, 1), _scan(PROPERTY_ID, 2), _scan(OTHER_PROPERTY_ID, 1)], broken)
+    names = archive.namelist()
+    assert FIRST_REPORT in names and FIRST_SCAN not in names and len(names) == 4
+    assert names[-1] == original_pir.MISSING_FILENAME
+    text = archive.read(names[-1]).decode()
+    assert f"{FIRST_SCAN}: {original_pir.UNAVAILABLE}" in text and text.count("ORIGINAL_PIR_") == 1
+
+
+def test_a_scan_that_doesnt_fit_is_named_and_a_smaller_one_after_it_still_goes_in():
+    reports = [("a", "A_construction_report.pdf", b"r" * 100), ("b", "B_construction_report_2.pdf", b"r" * 100)]
+    with patch.object(original_pir, "MAX_ZIP_BYTES", 1000):
+        files = original_pir.with_scans(reports, {"a": b"s" * 801, "b": b"s" * 800})
+    assert [name for name, _ in files] == ["A_construction_report.pdf", "B_construction_report_2.pdf",
+                                           "ORIGINAL_PIR_B_2.pdf", "SCANS_NOT_INCLUDED.txt"]
+    assert f"ORIGINAL_PIR_A.pdf: {original_pir.TOO_LARGE}" in files[-1][1].decode()
+
+
+def test_the_scans_read_takes_the_live_pages_of_live_pirs_in_order():
+    with patch(REPORT, return_value=[]) as run:
+        list_report_scans([PROPERTY_ID])
+    sql, params = run.call_args.args
+    assert "pg.deleted_at IS NULL" in sql and "pir.deleted_at IS NULL" in sql
+    assert "ORDER BY pir.property_id, pg.page_number" in sql and params == ([PROPERTY_ID],)
+
+
+def test_a_failed_scans_read_still_gives_the_reports(admin_client, storage):
+    answer = report_query(properties=TWO_PROPERTIES)
+    failing = lambda sql, params=None: None if "pg.image_path" in sql else answer(sql, params)  # noqa: E731
+    with patch(IDRS, return_value=[IDR_ROW]), patch(REPORT, side_effect=failing):
+        response = admin_client.get(ZIP_URL)
+    names = zipfile.ZipFile(io.BytesIO(response.content)).namelist()
+    assert response.status_code == 200 and len(names) == 3 and names[-1] == original_pir.MISSING_FILENAME
