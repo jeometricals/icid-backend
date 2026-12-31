@@ -98,6 +98,7 @@ class UserReferences(BaseModel):
     flag_edits: int
     flag_measurements: int
     measurement_edits: int
+    flag_templates: int
 
 
 class UserHasHistory(BaseModel):

@@ -7,7 +7,7 @@ of a flag is from the size it was first saved with. The rules only: the routes r
 
 from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from uuid import UUID
 
 from api.queries.flags import OVERRIDE_TYPES
@@ -80,20 +80,21 @@ def restored_assessability(found: dict[str, Any], changes: dict[str, Any]) -> di
     return {"surveyed_is_assessable": not crossed, "surveyed_non_assessable_reason": "other" if crossed else None}
 
 
-def swapped_pay_item(found: dict[str, Any], merged: FlagCreate) -> Optional[UUID]:
+def swapped_pay_item(found: dict[str, Any], merged: FlagCreate,
+                     default: Callable[[str, Optional[str]], Optional[UUID]] = default_pay_item_id) -> Optional[UUID]:
     """
     The pay item of a constructed flag after a change of classification: its new thickness's default when it has none or
     still has its old thickness's default; a pay item somebody picked stays.
-    Takes the flag as it was and as it will be.
+    Takes the flag as it was and as it will be, and what looks a thickness's default up (default_pay_item_id, or a request's own that asks once).
     Returns the pay item's id, or None when the project has no one default for it.
     """
     held = found["pay_item_id"]
     if held is not None:
         # A 7" assessed as 4" took the 4" item before the Simplified Smart PIR
         old = {found["surveyed_thickness"], *(("4in",) if found["surveyed_thickness"] == "7in_as_4in" else ())}
-        if held not in {default_pay_item_id(found["project_id"], thickness) for thickness in old}:
+        if held not in {default(found["project_id"], thickness) for thickness in old}:
             return held
-    return default_pay_item_id(found["project_id"], merged.surveyed_thickness)
+    return default(found["project_id"], merged.surveyed_thickness)
 
 
 def kept_override(found: dict[str, Any]) -> dict[str, Any]:

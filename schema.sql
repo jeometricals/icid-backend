@@ -1027,6 +1027,31 @@ CREATE TABLE icid.flag_edits (
 CREATE INDEX idx_flag_edits_flag ON icid.flag_edits (flag_id, edited_at DESC);
 
 ------------------------------------------------------------
+-- FLAG TEMPLATES (Slice Bulk Measurement B, migration 069): what a person saves to apply to flags, their own (user_id) or
+-- shared with a project (project_id), never both. patch is a flag PATCH body of the fields the API allows; soft-deleted.
+-- The built-in templates are the frontend's: no rows here.
+------------------------------------------------------------
+CREATE TABLE icid.flag_templates (
+    template_id  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    project_id   TEXT REFERENCES icid.projects(project_id),
+    user_id      UUID REFERENCES icid.users(uuid),
+    name         TEXT NOT NULL,
+    patch        JSONB NOT NULL,
+    created_by   UUID NOT NULL REFERENCES icid.users(uuid),
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    deleted_at   TIMESTAMPTZ,
+    deleted_by   UUID REFERENCES icid.users(uuid) ON DELETE SET NULL,
+    CONSTRAINT chk_flag_templates_scope CHECK ((project_id IS NULL) <> (user_id IS NULL)),
+    CONSTRAINT chk_flag_templates_name CHECK (name = btrim(name) AND length(name) BETWEEN 1 AND 80),
+    CONSTRAINT chk_flag_templates_patch CHECK (jsonb_typeof(patch) = 'object' AND patch <> '{}'::jsonb)
+);
+CREATE UNIQUE INDEX uq_flag_templates_user_name
+    ON icid.flag_templates (user_id, lower(name)) WHERE user_id IS NOT NULL AND deleted_at IS NULL;
+CREATE UNIQUE INDEX uq_flag_templates_project_name
+    ON icid.flag_templates (project_id, lower(name)) WHERE project_id IS NOT NULL AND deleted_at IS NULL;
+
+------------------------------------------------------------
 -- IDR FLAG ATTRIBUTION (an override of an IDR's default flag attribution; migrations/037)
 -- exclude drops a flag the default holds, include adds one it doesn't
 ------------------------------------------------------------

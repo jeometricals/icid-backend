@@ -5,7 +5,15 @@ from uuid import UUID
 from psycopg.types.json import Jsonb
 
 from api.db.runner import run_query
-from api.queries._shared import PAY_ITEM_OF_PROJECT, placeholders, write_values
+from api.queries._shared import (
+    PAY_ITEM_OF_PROJECT,
+    from_recordset,
+    json_rows,
+    pay_item_in_project,
+    placeholders,
+    recordset,
+    write_values,
+)
 from api.queries.flag_edits import EDITED_FIELDS, flag_edit_rows_cte
 from api.queries.flag_measurements import (
     REASON_DELETE,
@@ -149,6 +157,10 @@ OVERRIDE_TYPES = {
 _UPDATE_TYPES = {**_WRITABLE_TYPES, **OVERRIDE_TYPES}
 # What the PIR import writes, as create_flag does
 CREATE_TYPES = _CREATE_TYPES
+# What an edit's UPDATE returns: the flag, and its audited fields as they were (EDITED_FIELDS), from old, the row before
+_EDITED_FLAG = """flag.*, old.surveyed_is_assessable AS old_assessable, old.surveyed_non_assessable_reason AS old_reason,
+                      old.classification AS old_classification, old.is_assessable_override AS old_override,
+                      old.added_flag_confirmed AS old_confirmed"""
 # The pay item, if any, must be one of the PIR's project's: p is the PIR's property
 _PAY_ITEM_OF_PROJECT = PAY_ITEM_OF_PROJECT
 
@@ -211,6 +223,24 @@ def list_pir_flag_nos(pir_id: UUID) -> Optional[list[dict[str, Any]]]:
         WHERE f.pir_id = %s AND f.deleted_at IS NULL AND pg.deleted_at IS NULL AND f.pir_flag_no IS NOT NULL;
     """
     return run_query(sql, (pir_id,))
+
+
+def list_flags_by_id(pir_id: UUID, flag_ids: list[UUID]) -> Optional[list[dict[str, Any]]]:
+    """
+    Fetch some of a PIR's flags, deleted or not, for an edit of several at once.
+    Takes the PIR's id and the flags' ids (one of another PIR is left out).
+    Returns the flag dicts ordered by page, display_order then creation, or None on failure.
+    """
+    sql = (
+        "\n        SELECT"
+        + _FLAG_COLUMNS
+        + "\n        FROM icid.flags f"
+        + _FROM
+        + """
+        WHERE f.pir_id = %s AND f.id = ANY(%s::uuid[])
+        ORDER BY pg.page_number, f.display_order, f.created_at, f.id;"""
+    )
+    return run_query(sql, (pir_id, flag_ids))
 
 
 def get_flag_placement(flag_id: UUID) -> Optional[list[dict[str, Any]]]:
@@ -284,6 +314,94 @@ def create_flag(
     return rows[0] if rows else None
 
 
+def create_flags(pir_page_id: UUID, created_by_uuid: UUID, rows: list[dict[str, Any]]) -> Optional[list[dict[str, Any]]]:
+    """
+    Add several flags to a page of a PIR in one statement, each as create_flag adds one, with its solo measurement: all of them, or none when the page doesn't exist or was replaced, or any one's pay item isn't its project's (Slice Bulk Measurement B).
+    Takes the page's id, the uuid of the user adding them and a row per flag: the values keyed by column (every writable column) and computed_quantity, the area computed from its shape.
+    Returns the new flag dicts ordered by display_order ([] when nothing was added), or None on failure.
+    """
+    columns = {**_CREATE_TYPES, "computed_quantity": "numeric"}
+    sql = f"""
+        WITH x AS (
+            SELECT * FROM jsonb_to_recordset(%s::jsonb) AS {recordset(columns)}
+        ),
+        page AS (
+            SELECT pg.pir_page_id, pg.pir_id
+            FROM icid.pir_pages pg
+            JOIN icid.pirs pir ON pir.id = pg.pir_id
+            JOIN icid.properties p ON p.id = pir.property_id
+            WHERE pg.pir_page_id = %s AND pg.deleted_at IS NULL
+              AND NOT EXISTS (SELECT 1 FROM x WHERE NOT {pay_item_in_project("x.pay_item_id", "p.project_id")})
+        ),
+        f AS (
+            INSERT INTO icid.flags ({", ".join(columns)}, pir_id, pir_page_id, created_by, measurement_id)
+            SELECT {from_recordset(columns)}, page.pir_id, page.pir_page_id, %s::uuid, gen_random_uuid()
+            FROM x CROSS JOIN page
+            RETURNING *
+        ),
+        m AS (
+            {solo_measurements_insert("f")}
+        )
+        SELECT{_FLAG_COLUMNS}
+        FROM f{_from("m")}
+        ORDER BY f.display_order, f.id;"""
+    rows = [{**{column: row.get(column) for column in columns},
+             "original_dimensions": original_dimensions(row["shape"], row["dimensions"])} for row in rows]
+    return run_query(sql, (json_rows(rows), pir_page_id, created_by_uuid))
+
+
+def update_flags(rows: list[dict[str, Any]], editor_uuid: UUID) -> Optional[list[dict[str, Any]]]:
+    """
+    Rewrite several flags' writable columns with their merged records in one statement, each as update_flag rewrites one, its measurement and its flag_edits rows with it (Slice Bulk Measurement B): all of them, or none when one of them was changed, claimed or deleted since it was read, or its pay item isn't its project's.
+    Takes a row per flag: id, read_at (its updated_at when it was read), the values keyed by column (every writable column and the six of its override), computed_quantity, the area computed from its shape, and target_id, the bundle the remesh picked for it to join (or None); and the editing user's uuid.
+    Returns the updated flag dicts ordered by page then display_order ([] when nothing was written), or None on failure.
+    """
+    columns = {"id": "uuid", "read_at": "timestamptz", "target_id": "uuid", **_UPDATE_TYPES, "computed_quantity": "numeric"}
+    assignments = ",\n                ".join(f"{column} = x.{column}" for column in _UPDATE_TYPES)
+    # Every flag passes its checks or intent is empty, and with it the remesh and the UPDATE
+    sql = f"""
+        WITH x AS (
+            SELECT * FROM jsonb_to_recordset(%s::jsonb) AS {recordset(columns)}
+        ),
+        unchanged AS MATERIALIZED (
+            SELECT flag.id
+            FROM x
+            JOIN icid.flags flag ON flag.id = x.id AND flag.updated_at = x.read_at AND flag.deleted_at IS NULL
+            JOIN icid.pirs pir ON pir.id = flag.pir_id
+            JOIN icid.properties p ON p.id = pir.property_id
+            WHERE {pay_item_in_project("x.pay_item_id", "p.project_id")}
+        ),
+        intent AS (
+            SELECT x.id AS flag_id, 'edit'::text AS event, x.target_id, x.surveyed_thickness AS new_thickness,
+                   x.pay_item_id AS new_pay_item, x.computed_quantity AS new_computed, x.shape AS new_shape,
+                   x.dimensions AS new_dims, '{REASON_EDIT}'::text AS reason
+            FROM x
+            WHERE (SELECT count(*) FROM unchanged) = (SELECT count(*) FROM x)
+        ){remesh_ctes("%s::uuid")},
+        f AS (
+            UPDATE icid.flags flag
+            SET {assignments},
+                computed_quantity = x.computed_quantity,
+                measurement_id = rf.measurement_id,
+                area_share_fraction = rf.share,
+                updated_at = now()
+            FROM x
+            JOIN icid.flags old ON old.id = x.id
+            JOIN rm_flags rf ON rf.flag_id = x.id
+            WHERE flag.id = x.id
+            RETURNING {_EDITED_FLAG}
+        ),
+        edits AS (
+            {flag_edit_rows_cte("f", EDITED_FIELDS)}
+        )
+        SELECT{_FLAG_COLUMNS}
+        FROM f{_FROM_REMESHED}
+        CROSS JOIN (SELECT count(*) FROM edits) AS edits_written
+        ORDER BY pg.page_number, f.display_order, f.created_at, f.id;"""
+    rows = [{column: row.get(column) for column in columns} for row in rows]
+    return run_query(sql, (json_rows(rows), editor_uuid, None, editor_uuid))
+
+
 def update_flag(flag_id: UUID, data: dict[str, Any], computed_area: Decimal, editor_uuid: UUID,
                 target_id: Optional[UUID] = None, reason: Optional[str] = None) -> Optional[dict[str, Any]]:
     """
@@ -326,9 +444,9 @@ def update_flag(flag_id: UUID, data: dict[str, Any], computed_area: Decimal, edi
               AND """
         + _PAY_ITEM_OF_PROJECT
         + """
-            RETURNING flag.*, old.surveyed_is_assessable AS old_assessable, old.surveyed_non_assessable_reason AS old_reason,
-                      old.classification AS old_classification, old.is_assessable_override AS old_override,
-                      old.added_flag_confirmed AS old_confirmed
+            RETURNING """
+        + _EDITED_FLAG
+        + """
         ),
         edits AS (
             """

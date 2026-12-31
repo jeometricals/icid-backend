@@ -1,22 +1,36 @@
+from functools import cache
 from typing import Any, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi.exceptions import RequestValidationError
 
 from api.queries.flags import (
     confirm_flag,
     create_flag,
+    create_flags,
     get_flag,
     list_flags,
+    list_flags_by_id,
     list_flags_for_page,
     soft_delete_flag,
     undelete_flag,
     update_flag,
+    update_flags,
 )
 from api.queries.flag_measurements import list_remesh_neighbours
 from api.queries.pir_pages import list_pages_for_pir
 from api.schemas.auth import UserOut
-from api.schemas.flag import CONSTRUCTED, FlagCreate, FlagListResponse, FlagOut, FlagResponse, FlagUpdate
+from api.schemas.flag import (
+    CONSTRUCTED,
+    FlagBulkCreate,
+    FlagBulkUpdate,
+    FlagCreate,
+    FlagListResponse,
+    FlagOut,
+    FlagResponse,
+    FlagUpdate,
+)
 from api.services.auth import (
     current_admin,
     current_user,
@@ -98,6 +112,19 @@ def _flag_writer_on_page(found: dict = Depends(pir_page_member), user: UserOut =
     return found
 
 
+class _PayItems:
+    """What a request looks up of its project's pay items, each asked once however many flags it writes."""
+
+    def __init__(self) -> None:
+        """
+        Start with nothing looked up.
+        Takes nothing.
+        Returns nothing.
+        """
+        self.default = cache(default_pay_item_id)
+        self.item = cache(get_project_pay_item)
+
+
 def _writable_flag(found: dict = Depends(flag_member), user: UserOut = Depends(no_demo_flag_writes)) -> dict:
     """
     FastAPI dependency for the writes to one flag: the signed-in user must be on its project (or an admin), and not a demo user.
@@ -139,15 +166,15 @@ def _load_flag(flag_id: UUID) -> dict[str, Any]:
     return found
 
 
-def _check_flag_pay_item(project_id: str, pay_item_id: Optional[UUID], new: bool = True) -> None:
+def _check_flag_pay_item(project_id: str, pay_item_id: Optional[UUID], items: _PayItems, new: bool = True) -> None:
     """
     Refuse a pay item a flag can't take: one that isn't the project's, or, when it is newly given, one in a unit a flag can't be measured in (see FLAG_UNITS: an IDR's rollup counts a flag in its pay item's unit).
-    Takes the project id, the pay item's id (None for none) and whether the flag is newly given it (a flag keeping its pay item keeps it whatever its unit).
+    Takes the project id, the pay item's id (None for none), the request's lookups and whether the flag is newly given it (a flag keeping its pay item keeps it whatever its unit).
     Returns nothing; raises 400 for another project's pay item and 422 for a unit a flag can't be measured in.
     """
     if pay_item_id is None:
         return
-    pay_item = get_project_pay_item(project_id, pay_item_id)
+    pay_item = items.item(project_id, pay_item_id)
     if pay_item is None:
         raise HTTPException(status_code=400, detail=PAY_ITEM_ELSEWHERE)
     if new and flag_unit(pay_item["unit"]) is None:
@@ -157,22 +184,32 @@ def _check_flag_pay_item(project_id: str, pay_item_id: Optional[UUID], new: bool
         )
 
 
-def _create_on_page(page: dict[str, Any], body: FlagCreate, user: UserOut) -> FlagResponse:
+def _new_flag(page: dict[str, Any], body: FlagCreate, user: UserOut, items: _PayItems) -> dict[str, Any]:
     """
-    Add a flag to a live page, created by the user, its area computed from its shape. A non-assessable flag sent without a pay_item_id, a corner quadrant without one, and a flag sent with a classification and no pay_item_id take their thickness's (default_pay_item_id), or none. One added in the field records the user's role, and is confirmed when that is an OE, an RE or an admin (Simplified Smart PIR).
-    Takes the page dict, the checked flag and the user.
-    Returns the FlagResponse; raises 400 for a pay item of another project or a page replaced meanwhile, 422 for a pay item in a unit a flag can't be measured in, and 500 if the statement fails otherwise.
+    Work out what a flag being added to a page writes. A non-assessable flag sent without a pay_item_id, a corner quadrant without one, and a flag sent with a classification and no pay_item_id take their thickness's (default_pay_item_id), or none. One added in the field records the user's role, and is confirmed when that is an OE, an RE or an admin (Simplified Smart PIR).
+    Takes the page dict, the checked flag, the user and the request's pay-item lookups.
+    Returns the values keyed by column, its area under computed_quantity; raises 400 for a pay item of another project and 422 for one in a unit a flag can't be measured in.
     """
     if takes_default_pay_item(body, "pay_item_id" in body.model_fields_set):
-        body = body.model_copy(update={"pay_item_id": default_pay_item_id(page["project_id"], body.surveyed_thickness)})
-    _check_flag_pay_item(page["project_id"], body.pay_item_id)
+        body = body.model_copy(update={"pay_item_id": items.default(page["project_id"], body.surveyed_thickness)})
+    _check_flag_pay_item(page["project_id"], body.pay_item_id, items)
     role = role_on_project(user, page["project_id"]) if body.added_in_field else None
-    values = {**body.model_dump(), **added_state(body.added_in_field, role)}
-    row = create_flag(page["pir_page_id"], user.uuid, values, compute_area(body.shape, body.dimensions))
+    return {**body.model_dump(), **added_state(body.added_in_field, role),
+            "computed_quantity": compute_area(body.shape, body.dimensions)}
+
+
+def _create_on_page(page: dict[str, Any], body: FlagCreate, user: UserOut) -> FlagResponse:
+    """
+    Add a flag to a live page, created by the user, its area computed from its shape (_new_flag).
+    Takes the page dict, the checked flag and the user.
+    Returns the FlagResponse; raises as _new_flag does, 400 for a page replaced meanwhile, and 500 if the statement fails otherwise.
+    """
+    values = _new_flag(page, body, user, _PayItems())
+    row = create_flag(page["pir_page_id"], user.uuid, values, values["computed_quantity"])
 
     if row is None:
         # The page was replaced, or the pay item deleted or moved, between the checks and the statement
-        check_pay_item(page["project_id"], body.pay_item_id)
+        check_pay_item(page["project_id"], values["pay_item_id"])
         raise HTTPException(status_code=400, detail=PAGE_DELETED)
 
     return _response(row, "Flag created")
@@ -233,6 +270,113 @@ def create_page_flag(
     return _create_on_page(page, body, user)
 
 
+@page_router.post("/{pir_page_id}/flags/bulk", response_model=FlagListResponse, status_code=201)
+def create_page_flags(
+    body: FlagBulkCreate, page: dict = Depends(_flag_writer_on_page), user: UserOut = Depends(current_user)
+) -> FlagListResponse:
+    """
+    Add several flags to a page at once, each as POST .../flags adds one: all of them or none (Slice Bulk Measurement B; the workspace's Row and Area tools). For a user on the page's project, or an admin; not a demo user. Nobody adds to a replaced page; only an admin adds to a page of a soft-deleted PIR or property.
+    Takes the flags in the body (1 to 100, each checked by FlagCreate), the page (loaded by _flag_writer_on_page) and the user.
+    Returns 201 with a FlagListResponse of the new flags, by display order; raises what POST .../flags raises, naming the flag, with nothing added.
+    """
+    if page["deleted_at"] is not None:
+        raise HTTPException(status_code=400, detail=PAGE_DELETED)
+    refuse_deleted_chain(page, user, PAGE_CHAIN)
+    items = _PayItems()
+    rows = []
+    for flag in body.flags:
+        try:
+            rows.append(_new_flag(page, flag, user, items))
+        except HTTPException as exc:
+            raise _about(flag.display_order, exc) from exc
+
+    created = create_flags(page["pir_page_id"], user.uuid, rows)
+
+    if created is None:
+        raise HTTPException(status_code=500, detail="Failed to add the flags")
+    if not created:
+        # The page was replaced, or a pay item deleted or moved, between the checks and the statement
+        for pay_item_id in {row["pay_item_id"] for row in rows}:
+            check_pay_item(page["project_id"], pay_item_id)
+        raise HTTPException(status_code=400, detail=PAGE_DELETED)
+
+    return _bulk_response(created, "added")
+
+
+def _about(display_order: int, exc: HTTPException | RequestValidationError) -> HTTPException:
+    """
+    Name the flag a refusal is about, on a route that writes several.
+    Takes the flag's display order and the refusal: an HTTPException, or a 422 in FastAPI's own shape.
+    Returns an HTTPException of the same status, its detail "Flag #7: ...".
+    """
+    if isinstance(exc, HTTPException):
+        return HTTPException(status_code=exc.status_code, detail=f"Flag #{display_order}: {exc.detail}")
+    problems = "; ".join(error["msg"].removeprefix("Value error, ") for error in exc.errors())
+    return HTTPException(status_code=422, detail=f"Flag #{display_order}: {problems}")
+
+
+def _bulk_response(rows: list[dict[str, Any]], done: str) -> FlagListResponse:
+    """
+    Wrap the flags a bulk write wrote in the response envelope.
+    Takes the flag dicts and what was done to them ("added", "updated").
+    Returns the FlagListResponse.
+    """
+    return FlagListResponse(status="success", message=f"{len(rows)} flag{'' if len(rows) == 1 else 's'} {done}",
+                            data=[FlagOut.model_validate(row) for row in rows])
+
+
+@pir_router.patch("/{pir_id}/flags/bulk", response_model=FlagListResponse)
+def update_pir_flags(
+    body: FlagBulkUpdate, pir: dict = Depends(_flag_writer_on_pir), user: UserOut = Depends(current_user)
+) -> FlagListResponse:
+    """
+    Change several of a PIR's flags the same way at once, each as PATCH /v1/flags/{flag_id} changes one: all of them or none (Slice Bulk Measurement B; the workspace's templates). For a user on the PIR's project, or an admin; not a demo user. A flag added in the field keeps its mark: it carries none, whatever the patch marks the others.
+    Takes the flags' ids (1 to 200) and the patch in the body (FlagBulkUpdate: a flag's own place, number, reported quantity and override are refused), the PIR (loaded by _flag_writer_on_pir) and the user.
+    Returns a FlagListResponse of the flags as they now are, by page then display order; raises what the single PATCH raises, naming the flag, with nothing written, 404 for an id that isn't one of the PIR's flags, 400 for a deleted one, and 409 when one of them was changed meanwhile.
+    """
+    refuse_deleted_pir_for_member(pir, user)
+    flag_ids = list(dict.fromkeys(body.flag_ids))
+    found = list_flags_by_id(pir["id"], flag_ids)
+    if found is None:
+        raise HTTPException(status_code=500, detail="Failed to fetch flags")
+    if len(found) != len(flag_ids):
+        raise HTTPException(status_code=404, detail="Flag not found on this PIR")
+
+    items = _PayItems()
+    edits = []
+    for flag in found:
+        try:
+            if flag["deleted_at"] is not None:
+                raise HTTPException(status_code=400, detail="Flag is deleted")
+            if flag["page_deleted_at"] is not None:
+                raise HTTPException(status_code=400, detail=PAGE_DELETED)
+            patch = body.patch.model_copy(update={"surveyed_mark": None}) if flag["added_in_field"] else body.patch
+            values, _ = _edited(flag, patch, user, items)
+        except (HTTPException, RequestValidationError) as exc:
+            raise _about(flag["display_order"], exc) from exc
+        edits.append((flag, values))
+
+    # A flag of a new classification joins the one bundle open to it, if any; those moving with it don't count
+    moving = frozenset(flag["id"] for flag, values in edits if classification(values) != classification(flag))
+    neighbours = {}
+    for page_id in {flag["pir_page_id"] for flag, _ in edits if flag["id"] in moving}:
+        neighbours[page_id] = list_remesh_neighbours(page_id)
+        if neighbours[page_id] is None:
+            raise HTTPException(status_code=500, detail="Failed to read the page's flags")
+    rows = [{**values, "id": flag["id"], "read_at": flag["updated_at"], "target_id": join_target(
+        {**values, "id": flag["id"]}, neighbours[flag["pir_page_id"]], moving) if flag["id"] in moving else None}
+        for flag, values in edits]
+
+    updated = update_flags(rows, user.uuid)
+
+    if updated is None:
+        raise HTTPException(status_code=500, detail="Failed to update the flags")
+    if not updated:
+        raise HTTPException(status_code=409, detail="One of the flags was changed meanwhile: nothing was updated. Try again.")
+
+    return _bulk_response(updated, "updated")
+
+
 @router.get("/{flag_id}", response_model=FlagResponse)
 def get_flag_record(found: dict = Depends(flag_member)) -> FlagResponse:
     """
@@ -270,19 +414,12 @@ def _override_change(found: dict[str, Any], changes: dict[str, Any], user: UserO
     return taken, columns, reason
 
 
-@router.patch("/{flag_id}", response_model=FlagResponse)
-def update_flag_record(
-    flag_id: UUID, body: FlagUpdate, found: dict = Depends(_writable_flag), user: UserOut = Depends(current_user)
-) -> FlagResponse:
+def _edited(found: dict[str, Any], body: FlagUpdate, user: UserOut, items: _PayItems) -> tuple[dict[str, Any], Optional[str]]:
     """
-    Change some of a flag. For a user on its project, or an admin; not a demo user. Only an admin changes a soft-deleted flag, or a flag of a soft-deleted page, PIR or property. The body is merged over the stored flag and the whole is checked as a new flag is; the area is computed again. A null clears sketch_x, sketch_y, surveyed_non_assessable_reason, pay_item_id or quantity_delta_reason; on reported_quantity it reverts to the computed quantity and clears quantity_delta_reason; on anything else it counts as not sent. Its measurement follows it in the same statement (Slice Y3b-1); a change of its thickness, assessment or pay item reads its page's flags first, for a bundle it joins. A flag marked non-assessable keeps its pay item; without one, and with no pay_item_id sent, it takes its thickness's (default_pay_item_id), or none; so does a corner quadrant without one. A corner quadrant's classification is forced, and an existing flag's or a tree's (FlagCreate).
-    A classification (Simplified Smart PIR) says what the flag is: it swaps the pay item only while that is the old thickness's default (or there is none), never one somebody picked, and a flag that stops being existing or a tree takes the survey's assessability back (crossed out or not). is_assessable_override, for an OE, an RE or an admin, with a reason, says whether it is assessed over the survey, and null gives the survey's value back; while it stands the survey's can't be changed.
-    Takes the flag's id as a path parameter, the fields to change in the body, the flag (loaded by _writable_flag) and the user.
-    Returns a FlagResponse with the flag as it now is; raises 400 when nothing is sent, the flag or its page, PIR or property is deleted (a user who isn't an admin) or the pay item is another project's, 403 for a demo user or a user who isn't on its project, 404 for an unknown flag and 422 when the merged flag breaks a rule (a new shape needs its dimensions) or a bundled flag would become a corner quadrant (Slice Y5), and 409 for a claimed flag reclassified or overridden, or the survey's assessability changed under an override.
+    Work out what a PATCH writes: its body merged over the stored flag, checked as a new flag is, with the pay item, override and confirmation that follow (update_flag_record says how).
+    Takes the flag, the body, the user and the request's pay-item lookups.
+    Returns (the values keyed by column, its area under computed_quantity; the reason for its flag_edits rows, or None); raises as update_flag_record does.
     """
-    refuse_deleted_for_member(found, user, "Flag is deleted")
-    refuse_deleted_chain(found, user, FLAG_PARENTS)
-
     changes = changes_sent(body, CLEARABLE)
     require_dimensions_with_shape(changes, found["shape"])
 
@@ -311,18 +448,36 @@ def update_flag_record(
         # Without a pay item to lose, the remesh wouldn't take it out of its bundle
         raise HTTPException(status_code=422, detail="Break up its bundle first")
     if reclassified and not unbilled and "pay_item_id" not in changes:
-        merged = merged.model_copy(update={"pay_item_id": swapped_pay_item(found, merged)})
+        merged = merged.model_copy(update={"pay_item_id": swapped_pay_item(found, merged, items.default)})
     if merged.pay_item_id is None and not unbilled and (
             merged.shape == CORNER_QUADRANT
             or (found["surveyed_is_assessable"] and not merged.surveyed_is_assessable and "pay_item_id" not in changes)):
         # A corner quadrant without a pay item (pilot sweep #3), or marked non-assessable without one (pilot sweep #2):
         # the one of its thickness
         merged = merged.model_copy(
-            update={"pay_item_id": default_pay_item_id(found["project_id"], merged.surveyed_thickness)}
+            update={"pay_item_id": items.default(found["project_id"], merged.surveyed_thickness)}
         )
-    _check_flag_pay_item(found["project_id"], merged.pay_item_id, new=merged.pay_item_id != found["pay_item_id"])
+    _check_flag_pay_item(found["project_id"], merged.pay_item_id, items, new=merged.pay_item_id != found["pay_item_id"])
 
-    values = {**merged.model_dump(), **override, **_added(found, merged, user)}
+    values = {**merged.model_dump(), **override, **_added(found, merged, user),
+              "computed_quantity": compute_area(merged.shape, merged.dimensions)}
+    return values, reason
+
+
+@router.patch("/{flag_id}", response_model=FlagResponse)
+def update_flag_record(
+    flag_id: UUID, body: FlagUpdate, found: dict = Depends(_writable_flag), user: UserOut = Depends(current_user)
+) -> FlagResponse:
+    """
+    Change some of a flag. For a user on its project, or an admin; not a demo user. Only an admin changes a soft-deleted flag, or a flag of a soft-deleted page, PIR or property. The body is merged over the stored flag and the whole is checked as a new flag is; the area is computed again. A null clears sketch_x, sketch_y, surveyed_non_assessable_reason, pay_item_id or quantity_delta_reason; on reported_quantity it reverts to the computed quantity and clears quantity_delta_reason; on anything else it counts as not sent. Its measurement follows it in the same statement (Slice Y3b-1); a change of its thickness, assessment or pay item reads its page's flags first, for a bundle it joins. A flag marked non-assessable keeps its pay item; without one, and with no pay_item_id sent, it takes its thickness's (default_pay_item_id), or none; so does a corner quadrant without one. A corner quadrant's classification is forced, and an existing flag's or a tree's (FlagCreate).
+    A classification (Simplified Smart PIR) says what the flag is: it swaps the pay item only while that is the old thickness's default (or there is none), never one somebody picked, and a flag that stops being existing or a tree takes the survey's assessability back (crossed out or not). is_assessable_override, for an OE, an RE or an admin, with a reason, says whether it is assessed over the survey, and null gives the survey's value back; while it stands the survey's can't be changed.
+    Takes the flag's id as a path parameter, the fields to change in the body, the flag (loaded by _writable_flag) and the user.
+    Returns a FlagResponse with the flag as it now is; raises 400 when nothing is sent, the flag or its page, PIR or property is deleted (a user who isn't an admin) or the pay item is another project's, 403 for a demo user or a user who isn't on its project, 404 for an unknown flag and 422 when the merged flag breaks a rule (a new shape needs its dimensions) or a bundled flag would become a corner quadrant (Slice Y5), and 409 for a claimed flag reclassified or overridden, or the survey's assessability changed under an override.
+    """
+    refuse_deleted_for_member(found, user, "Flag is deleted")
+    refuse_deleted_chain(found, user, FLAG_PARENTS)
+
+    values, reason = _edited(found, body, user, _PayItems())
     target = None
     if classification(values) != classification(found) and found["pir_page_id"] is not None:
         # A new classification: the bundle it joins, if exactly one is open to it (Slice Y3b-1)
@@ -331,11 +486,11 @@ def update_flag_record(
             raise HTTPException(status_code=500, detail="Failed to read the page's flags")
         target = join_target({**values, "id": flag_id}, neighbours)
 
-    row = update_flag(flag_id, values, compute_area(merged.shape, merged.dimensions), user.uuid, target, reason)
+    row = update_flag(flag_id, values, values["computed_quantity"], user.uuid, target, reason)
 
     if row is None:
         # The pay item was deleted or moved between the check and the statement
-        check_pay_item(found["project_id"], merged.pay_item_id)
+        check_pay_item(found["project_id"], values["pay_item_id"])
         raise HTTPException(status_code=500, detail="Failed to update flag")
 
     return _response(row, "Flag updated")

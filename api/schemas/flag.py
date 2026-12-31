@@ -330,6 +330,38 @@ class FlagUpdate(BaseModel):
     is_assessable_override_reason: Optional[str] = Field(default=None, max_length=500)
 
 
+# What is one flag's own, so a bulk edit never writes it on several: its place, number, reported quantity, how it was
+# added and its override
+ONE_FLAG_FIELDS = ("display_order", "sketch_x", "sketch_y", "added_in_field", "reported_quantity", "quantity_delta_reason",
+                   "is_assessable_override", "is_assessable_override_reason")
+
+
+class FlagBulkCreate(BaseModel):
+    """Several flags being added to one page, all or none (Slice Bulk Measurement B)."""
+
+    flags: list[FlagCreate] = Field(min_length=1, max_length=100)
+
+
+class FlagBulkUpdate(BaseModel):
+    """One change to several of a PIR's flags, all or none (Slice Bulk Measurement B): a FlagUpdate, but for what is one flag's own (ONE_FLAG_FIELDS)."""
+
+    flag_ids: list[UUID] = Field(min_length=1, max_length=200)
+    patch: FlagUpdate
+
+    @field_validator("patch")
+    @classmethod
+    def _shared_fields(cls, patch: FlagUpdate) -> FlagUpdate:
+        """
+        Refuse a field that is one flag's own.
+        Takes the parsed patch.
+        Returns it; raises ValueError naming the first such field.
+        """
+        for field in ONE_FLAG_FIELDS:
+            if field in patch.model_fields_set:
+                raise ValueError(f"{field} is set one flag at a time")
+        return patch
+
+
 class FlagOut(BaseModel):
     """
     A flag: a row of icid.flags, with its PIR's property and project. pir_page_id is the page it is drawn on (None
