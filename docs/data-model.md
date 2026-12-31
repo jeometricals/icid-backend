@@ -689,6 +689,22 @@ entirely outside the sidewalk strip`) and a flag PATCH (its editor). Rows are on
 | `editor_stage` | TEXT | NULL, or `stage1` / `stage2` (`chk_flag_edits_stage`), reserved for Y3's reviewer edits |
 | `edited_at` | TIMESTAMPTZ NOT NULL | `now()`; `idx_flag_edits_flag` on (`flag_id`, `edited_at DESC`) |
 
+### flag_templates
+
+What a person saves to apply to flags (Slice Bulk Measurement B, migration 069): a personal template or one shared with a
+project. The three built-in templates are the frontend's constants, not rows. Applying one writes its `patch` on each flag;
+changing or deleting it later changes no flag.
+
+| Column | Type | Notes |
+|---|---|---|
+| `template_id` | UUID PK | |
+| `project_id` | TEXT | FK → `projects.project_id`; set on a shared one |
+| `user_id` | UUID | FK → `users.uuid`, no action; set on a personal one. Exactly one of the two is set (`chk_flag_templates_scope`) |
+| `name` | TEXT NOT NULL | Trimmed, 1 to 80 characters (`chk_flag_templates_name`); taken once per owner among live ones, any capitals (`uq_flag_templates_user_name`, `uq_flag_templates_project_name`, partial) |
+| `patch` | JSONB NOT NULL | An object with at least one field (`chk_flag_templates_patch`); the API allows eight of a flag's fields |
+| `created_by`, `created_at`, `updated_at` | UUID NOT NULL, TIMESTAMPTZ | |
+| `deleted_at`, `deleted_by` | TIMESTAMPTZ, UUID | Soft delete; `deleted_by` FK ON DELETE SET NULL |
+
 ### assessment_clip_audits
 
 The part of a claimed, assessable flag outside its page's sidewalk strip, which the homeowner isn't assessed for (Slice
@@ -1152,6 +1168,7 @@ content as TEXT, linked to a report and a form template).
 | 066 | `066_pilot_sweep_3.sql` | Pilot sweep #3 | Added `flags.is_existing` (BOOLEAN NOT NULL DEFAULT false) with `chk_flags_existing_unbilled` (no pay item, not assessable, never claimed) and `chk_flags_existing_not_corner_quadrant`; widened `chk_flags_non_assessable_reason` with `corner_quadrant`; added `ped_ramp_attributes.dw_width_ft` (NUMERIC(10,2), 0 or more). Backfill: every unclaimed corner-quadrant flag made non-assessable (`corner_quadrant`), 4in, with 4.13 AAS when its project has exactly one in a flag unit; returns the flags it changed. Prod: 0 (it had no corner-quadrant flags at 2026-11-20, nor at 2026-12-10); dev: 2 (Y4B TEST). D' (DWUs): added `features.claimed_by_idr_id` (FK to `idrs`, no action) and `constructed_on`, CHECK `chk_features_claim_consistent`, `idx_features_claimed_by_idr`; created `idr_feature_attributions` (PK `(idr_id, feature_id)`, FKs to `idrs` and `features` ON DELETE CASCADE, to `users` for `set_by` ON DELETE SET NULL: 50 → 51 FKs to `users`); widened `chk_quantities_source` with `from_features`; soft-deleted 313 38 Street's 5-sided polygon DWU (feature `b456852a-...`, page 2, 19.28 SF, unbilled). Safe to run twice. Run before the sweep's deploy. |
 | 067 | `067_simplified_smart_pir.sql` | Simplified Smart PIR | Added to `flags`: `is_tree`, the generated `classification`, `original_dimensions`, `added_by_role`, `added_flag_confirmed` and the six override columns (`is_assessable_override_by` → `users`: 51 → 52 FKs), with `chk_flags_tree_unbilled`, `chk_flags_added` and `chk_flags_assessable_override`; widened `chk_flag_edits_field`. No existing value changed: every flag gets its worked-out classification (prod, 2026-12-30: 455 rows, 439 `constructed_4`, 13 `constructed_7`, 3 `existing`, no tree). |
 | 068 | `068_polygon_outlines.sql` | Phase 2b | Widened `flag_measurements.outer_shape` to `polygon_with_arcs` (`chk_flag_measurements_polygon_with_arcs`) and `flags.area_share_fraction` from NUMERIC(5,4) to NUMERIC(9,8). No value changes; no backfill. On ICID Dev_DB and prod (2026-12-31) |
+| 069 | `069_flag_templates.sql` | Slice Bulk Measurement B | Created `flag_templates` (FKs to `projects`, and to `users` for `user_id`, `created_by` and, ON DELETE SET NULL, `deleted_by`: 52 → 55), with 3 CHECKs and two partial unique indexes. 0 rows; no existing table changed. On ICID Dev_DB (2026-12-31); run on prod before the Slice B backend |
 | 046 | `046_pir_match_lines.sql` | R1h.1a | Created `pir_match_lines` (FK to `pir_pages`, no action; to `users` for `created_by` and, ON DELETE SET NULL, `deleted_by`: 28 → 30 FKs to `users`; CHECKs `chk_match_lines_label` and `chk_match_lines_length`; partial unique `pir_match_lines_page_label_live_uq` and `pir_match_lines_page_idx`). No existing row changed. |
 | 038 | `038_construction_report_fields.sql` | R1h | Created the enum `icid.compass_point` (`N` `NE` `E` `SE` `S` `SW` `W` `NW`) and added `pirs.north_bearing` (that type) and `pir_annotations.date_notice_issued`, `date_excavated` and `date_constructed` (DATE), all nullable. No existing row changed. |
 | 037 | `037_flag_idr_attribution.sql` | R1f | Added `idrs.task_order_id` (FK to `task_orders`, no action; `idx_idrs_task_order`), `flags.claimed_by_idr_id` (FK to `idrs`, no action; `idx_flags_claimed_by_idr`) and `flags.constructed_on` with CHECK `chk_flags_claim_consistent`, `idx_flags_scope_rollup`, and `quantities.source` (`manual`, the default every existing row got, or `from_flags`; CHECK `chk_quantities_source`). Created `idr_flag_attributions` (PK `(idr_id, flag_id)`, FKs to `idrs` and `flags` ON DELETE CASCADE, to `users` for `set_by` ON DELETE SET NULL: 26 → 27 FKs to `users`). No existing row changed meaning: no flag was constructed. |
@@ -1177,6 +1194,7 @@ Where each current column came from:
 | `properties` | `community_board`, `chk_properties_community_board_length` | 043 |
 | `idr_segment_attributions`; `segments.claimed_by_idr_id`, `constructed_on`, `chk_segments_claim_consistent`, `idx_segments_claimed_by_idr`; `chk_quantities_source` with `from_segments` | all | 044 |
 | `pir_match_lines` | all | 046 |
+| `flag_templates` | all | 069 |
 | `idr_feature_attributions`; `features.claimed_by_idr_id`, `constructed_on`, `chk_features_claim_consistent`, `idx_features_claimed_by_idr`; `chk_quantities_source` with `from_features` | all | 066 |
 | `ped_ramp_corners`, `ped_ramp_attributes`; `properties.corner_id`, `chk_properties_corner_kind`, `idx_properties_corner` | all | 047 |
 | `ped_ramp_inspections`; `ped_ramp_attributes.ramp_location_code`; DOT's lists in `ped_ramp_corners_entity_check`, `_curb_material_check`, `ped_ramp_attributes_dws_color_check`, `_dws_material_check` | all | 048 |

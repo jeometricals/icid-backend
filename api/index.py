@@ -60,6 +60,8 @@ def include_routers(app: FastAPI):
     from api.v1.flags import pir_router as pir_flags_router
     from api.v1.flags import page_router as page_flags_router
     from api.v1.flags import router as flags_router
+    from api.v1.flag_templates import project_router as project_flag_templates_router
+    from api.v1.flag_templates import router as flag_templates_router
     from api.v1.non_assessable_areas import flag_router as flag_areas_router
     from api.v1.non_assessable_areas import router as areas_router
     from api.v1.features import page_router as page_features_router
@@ -124,6 +126,8 @@ def include_routers(app: FastAPI):
     app.include_router(pir_flags_router)
     app.include_router(page_flags_router)
     app.include_router(flags_router)
+    app.include_router(project_flag_templates_router)
+    app.include_router(flag_templates_router)
     app.include_router(flag_areas_router)
     app.include_router(areas_router)
     app.include_router(page_features_router)

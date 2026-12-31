@@ -4,7 +4,10 @@ values, checking a pay item's project, and reaching a page's PIR and property.
 Not a table area itself.
 """
 
+from datetime import date
+from decimal import Decimal
 from typing import Any
+from uuid import UUID
 
 from psycopg.types.json import Jsonb
 
@@ -61,3 +64,33 @@ def write_values(types: dict[str, str], data: dict[str, Any]) -> list[Any]:
         Jsonb(data[column]) if sql_type == "jsonb" and data.get(column) is not None else data.get(column)
         for column, sql_type in types.items()
     ]
+
+
+def recordset(columns: dict[str, str]) -> str:
+    """
+    The column list of a jsonb_to_recordset over rows written together.
+    Takes the columns and their SQL types, in order.
+    Returns the "x(column type, ...)" clause.
+    """
+    return "x(" + ", ".join(f"{column} {sql_type}" for column, sql_type in columns.items()) + ")"
+
+
+def from_recordset(columns: dict[str, str]) -> str:
+    """
+    The recordset's columns as an INSERT's SELECT list takes them.
+    Takes the columns, in order.
+    Returns "x.column, ...".
+    """
+    return ", ".join(f"x.{column}" for column in columns)
+
+
+def json_rows(rows: list[dict[str, Any]]) -> Jsonb:
+    """
+    Wrap rows written together as one JSON parameter, decimals, uuids and dates as text (so a NUMERIC column gets every digit, and a date is ISO).
+    Takes the rows keyed by column.
+    Returns the Jsonb parameter.
+    """
+    def ready(value: Any) -> Any:
+        return str(value) if isinstance(value, (Decimal, UUID, date)) else value
+
+    return Jsonb([{column: ready(value) for column, value in row.items()} for row in rows])

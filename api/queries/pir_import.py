@@ -1,12 +1,9 @@
-from datetime import date
 from decimal import Decimal
 from typing import Any, Optional
 from uuid import UUID
 
-from psycopg.types.json import Jsonb
-
 from api.db.runner import run_query
-from api.queries._shared import pay_item_in_project
+from api.queries._shared import from_recordset, json_rows, pay_item_in_project, recordset
 from api.queries.features import WRITABLE_TYPES as FEATURE_TYPES
 from api.queries.flag_measurements import stale_outlines_ctes
 from api.queries.flags import CREATE_TYPES as FLAG_TYPES
@@ -15,36 +12,6 @@ from api.queries.non_assessable_areas import WRITABLE_TYPES as AREA_TYPES
 from api.queries.pir_annotations import ANNOTATION_TYPES, manual_tax_map_sets, manual_tax_map_values
 from api.queries.segments import WRITABLE_TYPES as SEGMENT_TYPES
 from api.queries.segments import segment_length_sql
-
-
-def _recordset(columns: dict[str, str]) -> str:
-    """
-    The column list of a jsonb_to_recordset over an import's rows.
-    Takes the columns and their SQL types, in order.
-    Returns the "x(column type, ...)" clause.
-    """
-    return "x(" + ", ".join(f"{column} {sql_type}" for column, sql_type in columns.items()) + ")"
-
-
-def _from_x(columns: dict[str, str]) -> str:
-    """
-    The recordset's columns as an INSERT's SELECT list takes them.
-    Takes the columns, in order.
-    Returns "x.column, ...".
-    """
-    return ", ".join(f"x.{column}" for column in columns)
-
-
-def _json_ready(rows: list[dict[str, Any]]) -> Jsonb:
-    """
-    Wrap an import's rows as one JSON parameter, decimals, uuids and dates as text (so a NUMERIC column gets every digit, and a date is ISO).
-    Takes the rows keyed by column.
-    Returns the Jsonb parameter.
-    """
-    def ready(value: Any) -> Any:
-        return str(value) if isinstance(value, (Decimal, UUID, date)) else value
-
-    return Jsonb([{column: ready(value) for column, value in row.items()} for row in rows])
 
 
 def import_pir_drawings(
@@ -97,9 +64,9 @@ def import_pir_drawings(
         new_flags AS (
             INSERT INTO icid.flags (id, pir_id, pir_page_id, {", ".join(FLAG_TYPES)}, computed_quantity, created_by,
                                     pir_flag_no, measurement_id)
-            SELECT x.id, live.pir_id, live.pir_page_id, {_from_x(FLAG_TYPES)}, x.computed_quantity, %s::uuid,
+            SELECT x.id, live.pir_id, live.pir_page_id, {from_recordset(FLAG_TYPES)}, x.computed_quantity, %s::uuid,
                    x.pir_flag_no, gen_random_uuid()
-            FROM jsonb_to_recordset(%s::jsonb) AS {_recordset(flag_columns)}
+            FROM jsonb_to_recordset(%s::jsonb) AS {recordset(flag_columns)}
             JOIN live ON live.pir_page_id = x.pir_page_id
             WHERE {pay_item_in_project("x.pay_item_id", "live.project_id")}
               AND NOT EXISTS (
@@ -113,15 +80,15 @@ def import_pir_drawings(
         ),
         new_areas AS (
             INSERT INTO icid.non_assessable_areas (flag_id, {", ".join(AREA_TYPES)}, computed_quantity, created_by)
-            SELECT nf.id, {_from_x(AREA_TYPES)}, x.computed_quantity, %s::uuid
-            FROM jsonb_to_recordset(%s::jsonb) AS {_recordset(area_columns)}
+            SELECT nf.id, {from_recordset(AREA_TYPES)}, x.computed_quantity, %s::uuid
+            FROM jsonb_to_recordset(%s::jsonb) AS {recordset(area_columns)}
             JOIN new_flags nf ON nf.id = x.flag_id
             RETURNING non_assessable_area_id
         ),
         new_features AS (
             INSERT INTO icid.features (pir_page_id, {", ".join(FEATURE_TYPES)}, computed_quantity, created_by)
-            SELECT live.pir_page_id, {_from_x(FEATURE_TYPES)}, x.computed_quantity, %s::uuid
-            FROM jsonb_to_recordset(%s::jsonb) AS {_recordset(feature_columns)}
+            SELECT live.pir_page_id, {from_recordset(FEATURE_TYPES)}, x.computed_quantity, %s::uuid
+            FROM jsonb_to_recordset(%s::jsonb) AS {recordset(feature_columns)}
             JOIN live ON live.pir_page_id = x.pir_page_id
             LEFT JOIN new_flags nf ON nf.id = x.flag_id
             WHERE (x.flag_id IS NULL OR nf.id IS NOT NULL)
@@ -130,17 +97,17 @@ def import_pir_drawings(
         ),
         new_segments AS (
             INSERT INTO icid.segments (pir_page_id, {", ".join(SEGMENT_TYPES)}, length_ft, created_by)
-            SELECT live.pir_page_id, {_from_x(SEGMENT_TYPES)},
+            SELECT live.pir_page_id, {from_recordset(SEGMENT_TYPES)},
                    {segment_length_sql("x.points", "COALESCE(x.scale_px_per_ft, live.scale_px_per_ft)")}, %s::uuid
-            FROM jsonb_to_recordset(%s::jsonb) AS {_recordset(segment_columns)}
+            FROM jsonb_to_recordset(%s::jsonb) AS {recordset(segment_columns)}
             JOIN live ON live.pir_page_id = x.pir_page_id
             WHERE {pay_item_in_project("x.pay_item_id", "live.project_id")}
             RETURNING segment_id
         ),
         new_annotations AS (
             INSERT INTO icid.pir_annotations (pir_page_id, {", ".join(ANNOTATION_TYPES)}, tax_map_source, tax_map_fetched_at)
-            SELECT live.pir_page_id, {_from_x(ANNOTATION_TYPES)}, {manual_tax_map_values("x.tax_map_width_ft")}
-            FROM jsonb_to_recordset(%s::jsonb) AS {_recordset(annotation_columns)}
+            SELECT live.pir_page_id, {from_recordset(ANNOTATION_TYPES)}, {manual_tax_map_values("x.tax_map_width_ft")}
+            FROM jsonb_to_recordset(%s::jsonb) AS {recordset(annotation_columns)}
             JOIN live ON live.pir_page_id = x.pir_page_id
             ON CONFLICT (pir_page_id) DO UPDATE SET {annotation_updates}, updated_at = now()
             RETURNING pir_page_id
@@ -166,13 +133,13 @@ def import_pir_drawings(
             (SELECT count(*) FROM new_match_lines) AS match_lines;
     """
     params = (
-        pir_id, _json_ready(pages),
-        created_by, _json_ready(flags),
-        created_by, _json_ready(areas),
-        created_by, _json_ready(features),
-        created_by, _json_ready(segments),
-        _json_ready(annotations),
-        created_by, _json_ready(match_lines or []),
+        pir_id, json_rows(pages),
+        created_by, json_rows(flags),
+        created_by, json_rows(areas),
+        created_by, json_rows(features),
+        created_by, json_rows(segments),
+        json_rows(annotations),
+        created_by, json_rows(match_lines or []),
     )
     rows = run_query(sql, params)
     return rows[0] if rows else None
