@@ -8,6 +8,7 @@ from psycopg.types.json import Jsonb
 from api.db.runner import run_query
 from api.queries._shared import pay_item_in_project
 from api.queries.features import WRITABLE_TYPES as FEATURE_TYPES
+from api.queries.flag_measurements import stale_outlines_ctes
 from api.queries.flags import CREATE_TYPES as FLAG_TYPES
 from api.queries.flags import solo_measurements_insert
 from api.queries.non_assessable_areas import WRITABLE_TYPES as AREA_TYPES
@@ -92,7 +93,7 @@ def import_pir_drawings(
             FROM page_settings ps
             WHERE s.pir_page_id = ps.pir_page_id AND s.deleted_at IS NULL
             RETURNING s.segment_id
-        ),
+        ),{stale_outlines_ctes("page_settings")},
         new_flags AS (
             INSERT INTO icid.flags (id, pir_id, pir_page_id, {", ".join(FLAG_TYPES)}, computed_quantity, created_by,
                                     pir_flag_no, measurement_id)
@@ -155,6 +156,7 @@ def import_pir_drawings(
         SELECT
             (SELECT count(*) FROM page_settings) AS pages_updated,
             (SELECT count(*) FROM rescaled) AS segments_rescaled,
+            (SELECT count(*) FROM so_edits) AS outlines_stale,
             (SELECT count(*) FROM new_flags) AS flags,
             (SELECT count(*) FROM new_measurements) AS measurements,
             (SELECT count(*) FROM new_areas) AS non_assessable_areas,

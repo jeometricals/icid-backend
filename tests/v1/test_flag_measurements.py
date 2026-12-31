@@ -108,15 +108,15 @@ class TestBundle:
         sql, params = next(call.args for call in run.call_args_list if "bd_new AS" in call.args[0])
         ids = [A["id"], B["id"]]
         assert params[:6] == (ADMIN_ID, ids, PAGE_ID, "4in", None, ids)
-        assert params[6].obj == {"rectangles": [{"L": 10.0, "W": 5.0}]} and params[7] == Decimal("50.00")
-        assert params[8:] == (None, "4in", True)
+        assert params[6] == "component_rectangles" and params[7].obj == {"rectangles": [{"L": 10.0, "W": 5.0}]} and params[8] == Decimal("50.00")
+        assert params[9:] == (None, "4in", True)
 
     def test_the_outer_area_is_the_rectangles_measured(self, admin_client):
         outline = {"rectangles": [{"L": 10, "W": 5}, {"L": 2.5, "W": 3.3}, {"L": 0.333, "W": 1}]}
         with patch(PAGES, return_value=[PAGE_ROW]), patch(MEASUREMENTS, side_effect=measurements()) as run:
             admin_client.post(URL, json={"flag_ids": [str(A["id"]), str(B["id"])], "outer_dimensions": outline})
         params = next(call.args[1] for call in run.call_args_list if "bd_new AS" in call.args[0])
-        assert params[7] == Decimal("58.58")  # 50.00 + 8.25 + 0.33, each to the cent
+        assert params[8] == Decimal("58.58")  # 50.00 + 8.25 + 0.33, each to the cent
 
     def test_three_in_a_chain_bundle_though_the_ends_dont_touch(self, admin_client):
         with patch(PAGES, return_value=[PAGE_ROW]), patch(MEASUREMENTS, side_effect=measurements()):
@@ -323,7 +323,7 @@ class TestRemeasure:
                 "rectangles": [{"L": 12, "W": 5}, {"L": 2.5, "W": 3.3}]}})
         assert (response.status_code, response.json()["message"]) == (200, "Bundle re-measured")
         params = self.patch_call(run)
-        assert params[2].obj == {"rectangles": [{"L": 12.0, "W": 5.0}, {"L": 2.5, "W": 3.3}]}
+        assert params[2] == params[3] == "component_rectangles" and params[4].obj == {"rectangles": [{"L": 12.0, "W": 5.0}, {"L": 2.5, "W": 3.3}]}
         assert params[5] == Decimal("68.25")
 
     def test_the_statement_clears_needs_remeasure_and_logs_each_change(self, admin_client):
@@ -331,7 +331,9 @@ class TestRemeasure:
             admin_client.patch(MEASUREMENT_URL, json={"needs_remeasure": False})
         sql = " ".join(next(call.args[0] for call in run.call_args_list if "me_new AS" in call.args[0]).split())
         assert "needs_remeasure = false" in sql and "fm.retired_at IS NULL" in sql
-        assert "(%s::jsonb IS NULL OR NOT EXISTS (SELECT 1 FROM icid.flags c" in sql  # a new outline: not frozen
+        assert ("(%s::text IS NULL OR (fm.outer_shape = %s::text AND NOT EXISTS (SELECT 1 FROM icid.flags c"
+                in sql)  # a new outline: of its own shape, and not frozen
+        assert "SET outer_dimensions" in sql
         assert "('outer_dimensions', me.outer_dimensions, n.outer_dimensions)" in sql and "'re-measured'" in sql
 
     @pytest.mark.parametrize("found, body, status, detail", [
@@ -374,3 +376,110 @@ class TestRemeasure:
         with patch(MEASUREMENTS, side_effect=measurements(found=measurement_row(created_by_name="Reza Mousavian"))) as run:
             assert admin_client.get(MEASUREMENT_URL).json()["data"]["created_by_name"] == "Reza Mousavian"
         assert "AS created_by_name" in run.call_args.args[0]
+
+
+def sides(count: int, **arcs) -> list[dict]:
+    """The sides of an outline of so many points, those named (s0=20) arcs of that bulge."""
+    return [{"from": n, "to": (n + 1) % count, "kind": "arc", "bulge": arcs[f"s{n}"]} if f"s{n}" in arcs
+            else {"from": n, "to": (n + 1) % count, "kind": "line"} for n in range(count)]
+
+
+# Round flags 1 and 2 at 16 px/ft: 160 x 80 px, so 10 x 5 ft
+CORNERS = [{"x": 360, "y": 260}, {"x": 520, "y": 260}, {"x": 520, "y": 340}, {"x": 360, "y": 340}]
+DRAWN = {"vertices": CORNERS, "segments": sides(4)}
+
+
+class TestDrawnOutline:
+    """Phase 2b: a bundle's outline drawn as a polygon with arcs."""
+
+    def post(self, client, **changes):
+        """Bundle flags 1 and 2 in the drawn outline; the response and the forming statement's parameters (None for none)."""
+        body = {"flag_ids": [str(A["id"]), str(B["id"])], "outer_shape": "polygon_with_arcs", "outer_dimensions": DRAWN, **changes}
+        page = body.pop("page", PAGE_ROW)
+        body = {key: value for key, value in body.items() if value is not None}
+        with patch(PAGES, return_value=[page]), patch(MEASUREMENTS, side_effect=measurements()) as run:
+            response = client.post(URL, json=body)
+        return response, next((call.args[1] for call in run.call_args_list if "bd_new AS" in call.args[0]), None)
+
+    def test_it_bundles_with_the_polygons_own_area(self, admin_client):
+        response, params = self.post(admin_client)
+        assert response.status_code == 201, response.text
+        assert params[6] == "polygon_with_arcs" and params[8] == Decimal("50.00")
+        assert params[7].obj == {"vertices": [{"x": float(p["x"]), "y": float(p["y"])} for p in CORNERS],
+                                 "segments": sides(4)}
+
+    def test_an_arc_adds_its_segment_and_points_are_kept_to_4_places(self, admin_client):
+        outline = {"vertices": [{"x": 360.00004, "y": 260}, *CORNERS[1:]], "segments": sides(4, s0=16)}
+        _, params = self.post(admin_client, outer_dimensions=outline)
+        assert params[8] == Decimal("56.72")  # 50 + 0.6720 x 1 x 10
+        assert params[7].obj["vertices"][0] == {"x": 360.0, "y": 260.0}
+        assert params[7].obj["segments"][0] == {"from": 0, "to": 1, "kind": "arc", "bulge": 16.0}
+
+    @pytest.mark.parametrize("changes", [
+        {"outer_shape": None},  # rectangles unless it says otherwise
+        {"outer_dimensions": OUTLINE},
+        {"outer_dimensions": {**OUTLINE, **DRAWN}},
+        {"outer_shape": "component_rectangles", "outer_dimensions": {**OUTLINE, **DRAWN}},
+        {"outer_shape": "polygon"},
+        {"outer_dimensions": {"vertices": CORNERS}},
+        {"outer_dimensions": {"vertices": CORNERS, "segments": [{**side, "kind": "curve"} for side in sides(4)]}},
+    ], ids=["unnamed", "named-but-rectangles", "both", "both-as-rectangles", "unknown-shape", "no-sides", "unknown-kind"])
+    def test_a_body_of_another_kind_is_422(self, admin_client, changes):
+        response, params = self.post(admin_client, **changes)
+        assert response.status_code == 422 and params is None
+
+    def test_a_shape_that_isnt_simple_is_422_naming_why(self, admin_client):
+        crossed = {"vertices": [CORNERS[0], CORNERS[2], CORNERS[1], {"x": 360, "y": 300}], "segments": sides(4)}
+        response, params = self.post(admin_client, outer_dimensions=crossed)
+        assert response.status_code == 422 and params is None
+        assert response.json()["detail"].endswith("meet: an outline can't cross itself")
+
+    def test_a_shape_too_large_for_the_column_is_422(self, admin_client):
+        huge = {"vertices": [{"x": 0, "y": 0}, {"x": 1e9, "y": 0}, {"x": 1e9, "y": 1e9}], "segments": sides(3)}
+        assert self.post(admin_client, outer_dimensions=huge)[0].status_code == 422
+
+    def test_a_page_without_a_scale_is_400(self, admin_client):
+        response, _ = self.post(admin_client, page={**PAGE_ROW, "scale_px_per_ft": None})
+        assert (response.status_code, response.json()["detail"]) == (400, "Set the scale of PIR page 1 first")
+
+    def change(self, client, body, page=PAGE_ROW, **row):
+        """PATCH a drawn bundle; the response and the update statement's parameters (None for none)."""
+        found = measurement_row(outer_shape="polygon_with_arcs", outer_dimensions=DRAWN, **row)
+        with patch(PAGES, return_value=[page] if page else []), \
+                patch(MEASUREMENTS, side_effect=measurements(found=found)) as run:
+            response = client.patch(MEASUREMENT_URL, json=body)
+        return response, next((call.args[1] for call in run.call_args_list if "me_new AS" in call.args[0]), None)
+
+    def test_a_moved_corner_is_the_re_measurement(self, admin_client):
+        moved = {"vertices": [CORNERS[0], CORNERS[1], {"x": 520, "y": 356}, {"x": 360, "y": 356}], "segments": sides(4)}
+        response, params = self.change(admin_client, {"outer_dimensions": moved}, needs_remeasure=True)
+        assert (response.status_code, response.json()["message"]) == (200, "Bundle re-measured")
+        assert params[2] == params[3] == "polygon_with_arcs" and params[5] == Decimal("60.00")
+
+    @pytest.mark.parametrize("body", [
+        {"outer_dimensions": OUTLINE}, {"outer_shape": "component_rectangles", "outer_dimensions": OUTLINE},
+        {"outer_shape": "component_rectangles", "outer_dimensions": DRAWN},
+        {"outer_shape": "component_rectangles", "needs_remeasure": False},
+    ], ids=["rectangles", "named-rectangles", "mismatch", "shape-alone"])
+    def test_a_bundle_keeps_its_shape_422(self, admin_client, body):
+        response, params = self.change(admin_client, body)
+        assert response.status_code == 422 and params is None
+
+    def test_nor_does_a_rectangle_bundle_become_a_polygon_422(self, admin_client):
+        with patch(MEASUREMENTS, side_effect=measurements()) as run:
+            response = admin_client.patch(MEASUREMENT_URL, json={"outer_dimensions": DRAWN})
+        assert response.status_code == 422 and "keeps the kind of outline" in response.json()["detail"]
+        assert not any("me_new AS" in call.args[0] for call in run.call_args_list)
+
+    def test_a_frozen_one_keeps_its_outline_409(self, admin_client):
+        response, params = self.change(admin_client, {"outer_dimensions": DRAWN}, frozen=True, claimed_by_idr_number="Y15")
+        assert response.status_code == 409 and params is None
+
+    def test_its_page_has_to_be_there_and_scaled(self, admin_client):
+        assert self.change(admin_client, {"outer_dimensions": DRAWN}, page=None)[0].status_code == 409
+        unscaled = {**PAGE_ROW, "scale_px_per_ft": None}
+        assert self.change(admin_client, {"outer_dimensions": DRAWN}, page=unscaled)[0].status_code == 400
+
+    def test_marking_it_re_measured_keeps_its_area(self, admin_client):
+        response, params = self.change(admin_client, {"needs_remeasure": False}, needs_remeasure=True)
+        assert response.status_code == 200 and params[2:] == (None, None, None, None)

@@ -660,7 +660,7 @@ def test_a_bundle_prints_its_derivation_on_the_panel(admin_client, storage):
     """Slice Y3b-2: two of a bundle's three flags in the report; its heading, its row of their own areas, its measured
     rectangle, its deduction with its flag, its net and what this IDR's flags take."""
     one, two = flag_row(1, "4in", "25", "24"), flag_row(2, "4in", "25", "24", x=5)
-    bundle = {"measurement_id": "b1000000-0000-4000-8000-000000000001", "outer_dimensions": {"rectangles": [{"L": 10, "W": 5}]},
+    bundle = {"measurement_id": "b1000000-0000-4000-8000-000000000001", "outer_shape": "component_rectangles", "outer_dimensions": {"rectangles": [{"L": 10, "W": 5}]},
               "outer_area": 50.0, "members": 3,
               "deductions": [{"type": "non_ass_area", "area_sf": 2.0, "source_flag_id": str(one["id"]),
                               "source_area_id": "x", "what": "tree_pit"}]}

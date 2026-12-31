@@ -1,8 +1,11 @@
 from datetime import datetime
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional, Union
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Discriminator, Field, Tag, model_validator
+
+# What a bundle's outline may be: rectangles measured, or a polygon drawn (Phase 2b)
+OutlineShape = Literal["component_rectangles", "polygon_with_arcs"]
 
 
 class Rectangle(BaseModel):
@@ -22,22 +25,81 @@ class OuterDimensions(BaseModel):
     model_config = {"extra": "forbid"}
 
 
-class BundleIn(BaseModel):
-    """POST /v1/pir-pages/{pir_page_id}/measurements/bundle: the flags to bundle and the outline measured."""
+class Vertex(BaseModel):
+    """A corner of a drawn outline, in the page's native pixels."""
 
-    flag_ids: list[UUID]
-    outer_dimensions: OuterDimensions
+    x: float = Field(allow_inf_nan=False)
+    y: float = Field(allow_inf_nan=False)
 
     model_config = {"extra": "forbid"}
+
+
+class OutlineSegment(BaseModel):
+    """A side of a drawn outline: a line, or an arc with its height above the chord in page pixels (positive: outward)."""
+
+    from_: int = Field(alias="from", ge=0)
+    to: int = Field(ge=0)
+    kind: Literal["line", "arc"]
+    bulge: Optional[float] = Field(default=None, allow_inf_nan=False)
+
+    model_config = {"extra": "forbid"}
+
+
+class PolygonOutline(BaseModel):
+    """A bundle's outline drawn on the page (Phase 2b): 3 to 50 vertices and a side from each to the next, closing back to the first (api/services/polygon_outline.py checks it as a shape)."""
+
+    vertices: list[Vertex]
+    segments: list[OutlineSegment]
+
+    model_config = {"extra": "forbid"}
+
+
+def _outline_kind(value: Any) -> str:
+    """
+    Which outline a body holds, by its keys.
+    Takes the outer_dimensions as sent (or a model already read).
+    Returns the outer_shape it is checked as.
+    """
+    drawn = isinstance(value, PolygonOutline) or (isinstance(value, dict) and ("vertices" in value or "segments" in value))
+    return "polygon_with_arcs" if drawn else "component_rectangles"
+
+
+Outline = Annotated[Union[Annotated[OuterDimensions, Tag("component_rectangles")],
+                          Annotated[PolygonOutline, Tag("polygon_with_arcs")]], Discriminator(_outline_kind)]
+
+
+class BundleIn(BaseModel):
+    """POST /v1/pir-pages/{pir_page_id}/measurements/bundle: the flags to bundle and the outline measured, rectangles unless outer_shape says it is a drawn polygon."""
+
+    flag_ids: list[UUID]
+    outer_shape: OutlineShape = "component_rectangles"
+    outer_dimensions: Outline
+
+    model_config = {"extra": "forbid"}
+
+    @model_validator(mode="after")
+    def _one_shape(self) -> "BundleIn":
+        """The outline is of the shape named."""
+        if _outline_kind(self.outer_dimensions) != self.outer_shape:
+            raise ValueError(f"outer_dimensions aren't a {self.outer_shape} outline")
+        return self
 
 
 class MeasurementPatch(BaseModel):
-    """PATCH /v1/measurements/{measurement_id} (Slice Y4a): mark a bundle re-measured, with its new outline or not."""
+    """PATCH /v1/measurements/{measurement_id} (Slice Y4a): mark a bundle re-measured, with its new outline or not. A bundle keeps its outer_shape: one sent must be the outline's and the bundle's."""
 
     needs_remeasure: Optional[Literal[False]] = None
-    outer_dimensions: Optional[OuterDimensions] = None
+    outer_shape: Optional[OutlineShape] = None
+    outer_dimensions: Optional[Outline] = None
 
     model_config = {"extra": "forbid"}
+
+    @model_validator(mode="after")
+    def _one_shape(self) -> "MeasurementPatch":
+        """The outline, when both are sent, is of the shape named."""
+        if None not in (self.outer_shape, self.outer_dimensions) and _outline_kind(self.outer_dimensions) != self.outer_shape:
+            raise ValueError(f"outer_dimensions aren't a {self.outer_shape} outline")
+        return self
 
 
 class MeasurementMember(BaseModel):

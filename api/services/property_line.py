@@ -44,7 +44,7 @@ def strip_points(raw: list[dict[str, Any]]) -> list[Point]:
     return [(float(point["x"]), float(point["y"])) for point in raw]
 
 
-def _signed_area(points: list[Point]) -> float:
+def signed_area(points: list[Point]) -> float:
     """
     The shoelace area of a polygon, positive when its points run anticlockwise (in a y-up frame).
     Takes the points, in order.
@@ -53,7 +53,7 @@ def _signed_area(points: list[Point]) -> float:
     return sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in zip(points, points[1:] + points[:1])) / 2
 
 
-def _edges_cross(a: Point, b: Point, c: Point, d: Point) -> bool:
+def edges_cross(a: Point, b: Point, c: Point, d: Point) -> bool:
     """
     Whether two segments meet, touching included.
     Takes the first segment's ends and the second's.
@@ -87,14 +87,14 @@ def check_strip(points: list[Point]) -> None:
         raise StripError("A sidewalk strip's points must be numbers")
     if points[0] == points[1]:
         raise StripError("A sidewalk strip's first edge, the property line, has no length")
-    if abs(_signed_area(points)) < 1e-6:
+    if abs(signed_area(points)) < 1e-6:
         raise StripError("A sidewalk strip must enclose some area")
     edges = list(zip(points, points[1:] + points[:1]))
     for i, (a, b) in enumerate(edges):
         for j in range(i + 1, len(edges)):
             if j == i + 1 or (i == 0 and j == len(edges) - 1):
                 continue  # neighbours share a point
-            if _edges_cross(a, b, *edges[j]):
+            if edges_cross(a, b, *edges[j]):
                 raise StripError("A sidewalk strip's edges must not cross")
 
 
@@ -144,7 +144,7 @@ def flag_clip(flag: dict[str, Any]) -> Optional[dict[str, Decimal]]:
     outline = placed_outline(flag, float(scale))
     if len(outline) < 3:
         return None
-    area = abs(_signed_area(outline))
+    area = abs(signed_area(outline))
     if area <= 0:
         return None
     outside = max(0.0, 1.0 - overlap_area(outline, strip_points(strip)) / area)

@@ -5,7 +5,7 @@ from uuid import UUID
 from psycopg.types.json import Jsonb
 
 from api.db.runner import run_query
-from api.queries.flag_measurements import REASON_RETIRE, remesh_ctes, snapshot_intent
+from api.queries.flag_measurements import REASON_RETIRE, remesh_ctes, snapshot_intent, stale_outlines_ctes
 from api.queries.segments import segment_length_sql
 
 # A page as every function here returns it: its own columns, and its PIR's property, project and deleted states
@@ -211,7 +211,7 @@ def _update_page(set_clause: str, params: tuple[Any, ...], pir_page_id: UUID) ->
 
 def update_page_scale(pir_page_id: UUID, scale_px_per_ft: Optional[Decimal]) -> Optional[dict[str, Any]]:
     """
-    Set a live page's scale and, in the same statement, the length of every live segment on it (NULL once the scale is cleared).
+    Set a live page's scale and, in the same statement, the length of every live segment on it (NULL once the scale is cleared); its polygon bundle outlines are marked to be measured again when the scale changes (stale_outlines_ctes).
     Takes the page's id and the scale in pixels per foot (None clears it).
     Returns the updated page dict, or None if no live page matches.
     """
@@ -231,12 +231,15 @@ def update_page_scale(pir_page_id: UUID, scale_px_per_ft: Optional[Decimal]) -> 
             FROM pg
             WHERE s.pir_page_id = pg.pir_page_id AND s.deleted_at IS NULL
             RETURNING s.segment_id
-        )
+        ),"""
+        + stale_outlines_ctes("pg")
+        + """
         SELECT"""
         + _PAGE_COLUMNS
         + "\n        FROM pg"
         + _FROM
-        + "\n        CROSS JOIN (SELECT count(*) FROM lengths) AS lengths_set;"
+        + "\n        CROSS JOIN (SELECT count(*) FROM lengths) AS lengths_set"
+        + "\n        CROSS JOIN (SELECT count(*) FROM so_edits) AS outlines_set;"
     )
     rows = run_query(sql, (scale_px_per_ft, pir_page_id))
     return rows[0] if rows else None
