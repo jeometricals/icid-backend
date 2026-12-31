@@ -126,9 +126,9 @@ def list_report_flags(property_id: UUID, idr_id: UUID) -> Optional[list[dict[str
 
 def list_page_drawings(page_ids: list[UUID]) -> Optional[dict[str, Any]]:
     """
-    Fetch the live features and segments on some PIR pages, their sidewalk strips (Slice Y2) and their live existing flags (pilot sweep #3: drawn for context), for the report's sketch.
+    Fetch the live features and segments on some PIR pages, their sidewalk strips (Slice Y2), their live existing flags (pilot sweep #3: drawn for context) and how many live trees each has (Phase 2c: a line of the calculations), for the report.
     Takes the pages' ids.
-    Returns {features: [{pir_page_id, feature_type, area_impact, sketch_x, sketch_y, rotation, shape, dimensions, label}], segments: [{pir_page_id, segment_type, points}], strips: [{pir_page_id, points}], existing_flags: [{pir_page_id, shape, dimensions, sketch_x, sketch_y, rotation}]}, each in drawing order; None on failure.
+    Returns {features: [{pir_page_id, feature_type, area_impact, sketch_x, sketch_y, rotation, shape, dimensions, label}], segments: [{pir_page_id, segment_type, points}], strips: [{pir_page_id, points}], existing_flags: [{pir_page_id, shape, dimensions, sketch_x, sketch_y, rotation}], trees: [{pir_page_id, flags, area_sf}] (a page without trees has none)}, each in drawing order; None on failure.
     """
     sql = """
         SELECT
@@ -160,9 +160,16 @@ def list_page_drawings(page_ids: list[UUID]) -> Optional[dict[str, Any]]:
                                  ORDER BY f.display_order, f.created_at, f.id)
                 FROM icid.flags f
                 WHERE f.pir_page_id = ANY(%s::uuid[]) AND f.deleted_at IS NULL AND f.is_existing
-            ), '[]'::jsonb) AS existing_flags;
+            ), '[]'::jsonb) AS existing_flags,
+            COALESCE((
+                SELECT jsonb_agg(jsonb_build_object('pir_page_id', t.pir_page_id, 'flags', t.flags, 'area_sf', t.area_sf))
+                FROM (SELECT f.pir_page_id, count(*) AS flags, sum(f.computed_quantity) AS area_sf
+                      FROM icid.flags f
+                      WHERE f.pir_page_id = ANY(%s::uuid[]) AND f.deleted_at IS NULL AND f.classification = 'tree'
+                      GROUP BY f.pir_page_id) t
+            ), '[]'::jsonb) AS trees;
     """
-    rows = run_query(sql, (page_ids, page_ids, page_ids, page_ids))
+    rows = run_query(sql, (page_ids,) * 5)
     return rows[0] if rows else None
 
 
@@ -186,3 +193,19 @@ def list_idr_report_properties(idr_id: UUID) -> Optional[list[dict[str, Any]]]:
         ORDER BY {PROPERTY_ORDER};
     """
     return run_query(sql, (idr_id,))
+
+
+def list_report_scans(property_ids: list[UUID]) -> Optional[list[dict[str, Any]]]:
+    """
+    List the scanned pages of some properties' live PIRs, for an IDR's Construction Reports ZIP (Phase 2c).
+    Takes the properties' ids.
+    Returns [{property_id, page_number, image_path}] by property, then page; None on failure.
+    """
+    sql = """
+        SELECT pir.property_id, pg.page_number, pg.image_path
+        FROM icid.pirs pir
+        JOIN icid.pir_pages pg ON pg.pir_id = pir.id AND pg.deleted_at IS NULL
+        WHERE pir.property_id = ANY(%s::uuid[]) AND pir.deleted_at IS NULL
+        ORDER BY pir.property_id, pg.page_number;
+    """
+    return run_query(sql, (property_ids,))

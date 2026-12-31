@@ -482,6 +482,19 @@ class TestCalculations:
         assert calc_lines(groups)[9] == ("subtraction", Decimal("50"), Decimal("4"), Decimal("46"))
 
 
+    @pytest.mark.parametrize("thickness, expected", [("4in", "constructed_4"), ("7in", "constructed_7"),
+                                                     ("7in_as_4in", "constructed_7")])
+    def test_a_row_carries_its_flags_classification_and_a_piece_none(self, thickness, expected):
+        """Phase 2c: 7" assessed as 4" was built 7", so its chip says so among the 4"'s."""
+        flags = [piece(1, thickness), piece(2, thickness, assessable=False, x=10)]
+        [group] = calc_groups(flags, compute_measure(flags, RATES), number_items(flags, sketch_items(flags, NO_DRAWINGS)))
+        assert [row.classification for row in group.rows] == [expected, expected]
+        assert [row.classification for row in group.non_assessable_rows] == [None]
+        bundle = bundled([piece(1, thickness), piece(2, thickness, x=5)], 2, [{"L": 10, "W": 5}])
+        [group] = calc_groups(bundle, compute_measure(bundle, RATES), {})
+        assert group.bundles[0].classification == expected
+
+
 class TestLayout:
     def test_the_4_and_7_inch_tables_stand_side_by_side_and_the_sketch_gives_up_the_width(self):
         flags = [piece(1), piece(2, "7in", x=20)]
